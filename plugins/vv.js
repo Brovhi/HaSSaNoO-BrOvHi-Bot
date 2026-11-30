@@ -1,4 +1,4 @@
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
 
 export default {
     name: 'vv',
@@ -11,20 +11,14 @@ export default {
         try {
             let target = null;
 
-            const content = msg?.message;
-            const inner = content?.ephemeralMessage?.message || content;
-
-            // Direct image
+            // 1. Check if the CURRENT message is a direct image
+            const inner = normalizeMessageContent(msg?.message);
             if (inner?.imageMessage) {
                 target = { key: msg.key, message: inner };
             }
-            // Quoted image
+            // 2. Check if the QUOTED message is an image
             else if (quoted?.message) {
-                let qMsg = quoted.message;
-                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
-                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
-                if (qMsg.viewOnceMessageV2) qMsg = qMsg.viewOnceMessageV2.message;
-
+                const qMsg = normalizeMessageContent(quoted.message);
                 if (qMsg?.imageMessage) {
                     target = {
                         key: {
@@ -41,7 +35,6 @@ export default {
                 return await reply('❌ Reply to an image with *.vv*');
             }
 
-            // Download — just try (same as sticker, which works)
             let buffer;
             try {
                 buffer = await downloadMediaMessage(
@@ -53,8 +46,9 @@ export default {
             } catch (dlErr) {
                 console.error('[vv] download failed:', dlErr.message);
                 return await reply(
-                    '❌ Could not download this image.\n' +
-                    'The media link may have expired — try a fresh image.'
+                    '❌ *Cannot download this View Once media.*\n\n' +
+                    'WhatsApp does not send view-once content to Web sessions, ' +
+                    'or the media link has expired. This is a WhatsApp limitation, not a bot bug.'
                 );
             }
 
@@ -64,14 +58,9 @@ export default {
 
             await sock.sendMessage(
                 jid,
-                {
-                    image: buffer,
-                    viewOnce: true,
-                    caption: '👁️ View Once',
-                },
+                { image: buffer, viewOnce: true, caption: '👁️ View Once' },
                 { quoted: msg }
             );
-
         } catch (err) {
             console.error('VV error:', err);
             await reply(`❌ *Error:* ${err.message}`);
