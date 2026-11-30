@@ -1,3 +1,8 @@
+import { EdgeTTS } from 'node-edge-tts';
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+
 export default {
     name: 'tts',
     category: 'Tools',
@@ -13,26 +18,24 @@ export default {
                 return await reply('🎙️ *Text to Speech*\n\n*Usage:* `.tts <text>`\n*Example:* `.tts Hello, welcome to my bot!`');
             }
 
-            if (text.length > 200) {
-                return await reply('❌ Text is too long. Please keep it under 200 characters.');
-            }
-
             await reply('⏳ Generating voice note...');
 
-            // Free Google TTS API
-            const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(text)}&tl=en&client=tw-ob`;
+            // Temporary file path
+            const tmpFile = path.join(os.tmpdir(), `tts_${Date.now()}.mp3`);
             
-            const res = await fetch(url, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
+            // Microsoft Edge TTS use karein (Free, No API Key)
+            const tts = new EdgeTTS(text, 'en-US-AriaNeural', {
+                rate: '+0%',
+                volume: '+0%',
+                pitch: '+0Hz'
             });
-
-            if (!res.ok) throw new Error('Failed to generate audio.');
             
-            const buffer = Buffer.from(await res.arrayBuffer());
-
-            // Send as a Voice Note (ptt: true)
+            await tts.ttsPromise(tmpFile);
+            
+            // Read the generated audio
+            const buffer = await fs.promises.readFile(tmpFile);
+            
+            // Send as voice note
             await sock.sendMessage(
                 jid, 
                 { 
@@ -42,6 +45,9 @@ export default {
                 }, 
                 { quoted: msg }
             );
+
+            // Cleanup
+            await fs.promises.unlink(tmpFile).catch(() => {});
 
         } catch (err) {
             console.error('TTS error:', err);
