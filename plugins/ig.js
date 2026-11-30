@@ -1,19 +1,14 @@
-import { InstagramScraper } from '@aduptive/instagram-scraper';
-
-const scraper = new InstagramScraper();
-
 export default {
     name: 'ig',
     category: 'Downloader',
-    description: 'Download Instagram reels, posts, and carousels',
+    description: 'Download Instagram reels',
     aliases: ['instagram', 'igdl'],
     usage: '.ig <instagram_url>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const url = args[0]?.trim();
-
-            if (!url || !/instagram\.com\/(reel|p|tv)\//i.test(url)) {
+            if (!url || !/instagram\.com/i.test(url)) {
                 return await reply(
                     '📸 *Instagram Downloader*\n\n' +
                     '*Usage:* `.ig <instagram_url>`\n' +
@@ -23,52 +18,54 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // The scraper returns a result object, not a direct array
-            const result = await scraper.getPost(url);
+            // 1. Hit Instagram's public embed endpoint to get the media URL
+            const embedUrl = `https://www.instagram.com/p/${extractShortcode(url)}/embed/captioned/`;
+            const res = await fetch(embedUrl, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                },
+            });
 
-            if (!result.success || !result.post?.media_items?.length) {
-                throw new Error(result.error || 'No media found. The post may be private or unavailable.');
+            if (!res.ok) {
+                throw new Error('Could not fetch the Instagram post. It may be private.');
             }
 
-            const items = result.post.media_items;
-            const firstItem = items[0];
+            const html = await res.text();
 
-            // Download the direct URL from the scraper
-            const mediaRes = await fetch(firstItem.url);
+            // 2. Extract the direct video URL from the embed page
+            const videoMatch = html.match(/"video_url":"([^"]+)"/);
+            const imageMatch = html.match(/"display_url":"([^"]+)"/);
+
+            if (!videoMatch && !imageMatch) {
+                throw new Error('No downloadable media found in this post.');
+            }
+
+            const mediaUrl = (videoMatch ? videoMatch[1] : imageMatch[1]).replace(/\\u0026/g, '&');
+            const isVideo = !!videoMatch;
+
+            // 3. Download and send
+            const mediaRes = await fetch(mediaUrl);
             if (!mediaRes.ok) throw new Error('Failed to download media file.');
 
             const buffer = Buffer.from(await mediaRes.arrayBuffer());
 
-            if (firstItem.type === 'video') {
-                await sock.sendMessage(
-                    jid,
-                    {
-                        video: buffer,
-                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
-                        mimetype: 'video/mp4',
-                    },
-                    { quoted: msg }
-                );
-            } else if (firstItem.type === 'image') {
-                await sock.sendMessage(
-                    jid,
-                    {
-                        image: buffer,
-                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
-                    },
-                    { quoted: msg }
-                );
-            } else {
-                throw new Error(`Unsupported media type: ${firstItem.type}`);
-            }
-
-            if (items.length > 1) {
-                await reply(`ℹ️ This post has ${items.length} items. Sent the first one.`);
-            }
+            await sock.sendMessage(
+                jid,
+                isVideo
+                    ? { video: buffer, caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑', mimetype: 'video/mp4' }
+                    : { image: buffer, caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑' },
+                { quoted: msg }
+            );
 
         } catch (err) {
             console.error('IG error:', err);
             await reply(`❌ *Error:* ${err.message}`);
         }
-    }
+    },
 };
+
+// Helper to pull the shortcode from any Instagram URL
+function extractShortcode(url) {
+    const match = url.match(/\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/);
+    return match ? match[1] : null;
+}
