@@ -14,18 +14,34 @@ export default {
 
             await reply('⏳ Searching dictionary...');
 
-            const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word}`);
+            const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word}`, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                }
+            });
+
+            const contentType = res.headers.get('content-type');
+            
+            // Check if API returned HTML instead of JSON (Cloudflare block)
+            if (!contentType || !contentType.includes('application/json')) {
+                throw new Error('Dictionary service is temporarily unavailable. Please try again later.');
+            }
+
             const json = await res.json();
 
+            // Handle "Word Not Found" (valid JSON 404)
             if (json.title === 'No Definitions Found') {
                 throw new Error('Word not found. Please check the spelling.');
+            }
+
+            // Handle unexpected structure
+            if (!Array.isArray(json) || !json[0]?.meanings?.[0]) {
+                throw new Error('Could not parse definition for this word.');
             }
 
             const data = json[0];
             const meaning = data.meanings[0];
             const definition = meaning.definitions[0].definition;
-            
-            // Check if example exists
             const example = meaning.definitions[0].example 
                 ? `\n\n💡 *Example:* ${meaning.definitions[0].example}` 
                 : '';
@@ -40,7 +56,7 @@ export default {
 
         } catch (err) {
             console.error('Dictionary error:', err);
-            await reply(`❌ *Error:* ${err.message || 'Word not found.'}`);
+            await reply(`❌ *Error:* ${err.message}`);
         }
     }
 };
