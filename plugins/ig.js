@@ -1,4 +1,6 @@
-import { instagram } from '@xazepysk/scrapers/Download';
+import { InstagramScraper } from '@aduptive/instagram-scraper';
+
+const scraper = new InstagramScraper();
 
 export default {
     name: 'ig',
@@ -21,14 +23,15 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // The scraper returns an array of media items
-            const mediaItems = await instagram(url);
+            // The scraper returns a result object, not a direct array
+            const result = await scraper.getPost(url);
 
-            if (!mediaItems || mediaItems.length === 0) {
-                throw new Error('No media found. The post may be private or unavailable.');
+            if (!result.success || !result.post?.media_items?.length) {
+                throw new Error(result.error || 'No media found. The post may be private or unavailable.');
             }
 
-            const firstItem = mediaItems[0];
+            const items = result.post.media_items;
+            const firstItem = items[0];
 
             // Download the direct URL from the scraper
             const mediaRes = await fetch(firstItem.url);
@@ -59,8 +62,8 @@ export default {
                 throw new Error(`Unsupported media type: ${firstItem.type}`);
             }
 
-            if (mediaItems.length > 1) {
-                await reply(`ℹ️ This post has ${mediaItems.length} items. Sent the first one.`);
+            if (items.length > 1) {
+                await reply(`ℹ️ This post has ${items.length} items. Sent the first one.`);
             }
 
         } catch (err) {
