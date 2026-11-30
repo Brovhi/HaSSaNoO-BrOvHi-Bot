@@ -1,25 +1,78 @@
-import { toWebp, addExif } from './stk.js';
-import { getMediaTarget, downloadMedia, job } from './media.js';
+const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { Sticker, StickerTypes } = require('wa-sticker-formatter');
 
-export default {
+const PACK_NAME = 'MyBot';
+const AUTHOR = 'Bot';
+
+/**
+ * Get image from message or quoted message
+ */
+function getImageMessage(msg) {
+  const m = msg.message;
+  if (!m) return null;
+
+  if (m.imageMessage) return m;
+
+  const quoted = m.extendedTextMessage?.contextInfo?.quotedMessage;
+  if (quoted?.imageMessage) {
+    return { ...msg, message: quoted };
+  }
+
+  return null;
+}
+
+/**
+ * Get command text
+ */
+function getCommand(msg) {
+  const m = msg.message;
+  const text =
+    m?.conversation ||
+    m?.extendedTextMessage?.text ||
+    m?.imageMessage?.caption ||
+    '';
+  return text.trim().toLowerCase().split(/\s+/)[0]?.replace(/^[!/#.]/, '') || '';
+}
+
+module.exports = {
   name: 'sticker',
-  aliases: ['s', 'stiker'],
-  category: 'Tools',
-  description: 'Image/video to sticker (reply or caption)',
-  usage: '.s  or  .s pack|author',
-  async run(ctx) {
-    const target = getMediaTarget(ctx);
-    if (!target) return ctx.reply('🖼️ Reply to an image or short video with *.s*, or send one with *.s* as the caption.');
-    const isVideo = target.type === 'videoMessage';
-    if (isVideo && Number(target.seconds) > 10) return ctx.reply('🎞️ Video must be 10 seconds or shorter.');
-    const [pack, author] = ctx.text.split('|').map((s) => s.trim());
 
-    await job(ctx, async () => {
-      const input = await downloadMedia(ctx, target);
-      // A sticker in -> only rename it; image/video in -> convert first
-      const webp = target.type === 'stickerMessage' ? input : await toWebp(input, { video: isVideo, shape: 'full' });
-      const out = addExif(webp, pack || ctx.config.botName, author || ctx.config.ownerName);
-      await ctx.sock.sendMessage(ctx.jid, { sticker: out }, { quoted: ctx.msg });
-    });
+  async run(sock, msg) {
+    const from = msg.key.remoteJid;
+    const cmd = getCommand(msg);
+
+    if (!['sticker', 's', 'stiker'].includes(cmd)) return;
+
+    try {
+      const imageMsg = getImageMessage(msg);
+
+      if (!imageMsg) {
+        return sock.sendMessage(
+          from,
+          { text: '❌ Reply to an image with *!sticker*' },
+          { quoted: msg }
+        );
+      }
+
+      // Download image
+      const buffer = await downloadMediaMessage(imageMsg, 'buffer', {}, { logger: console });
+
+      // Convert to sticker
+      const sticker = await new Sticker(buffer)
+        .setPack(PACK_NAME)
+        .setAuthor(AUTHOR)
+        .setType(StickerTypes.FULL)
+        .setQuality(80)
+        .toBuffer();
+
+      await sock.sendMessage(from, { sticker }, { quoted: msg });
+    } catch (err) {
+      console.error('[sticker]', err);
+      await sock.sendMessage(
+        from,
+        { text: `⚠️ Failed: ${err.message}` },
+        { quoted: msg }
+      );
+    }
   },
 };
