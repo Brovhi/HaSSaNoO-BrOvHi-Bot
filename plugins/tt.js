@@ -1,66 +1,57 @@
-const { bot, isUrl } = require('../lib')
-const fetch = (...args) => import('node-fetch').then(({ default: fetch }) => fetch(...args))
-
-const OWNER_NAME = '👑 𝐇𝐚𝐒𝐒𝐚𝐧 𝐁𝐫𝐎𝐯𝐇𝐢 👑'
-
-bot(
-  {
-    pattern: 'tt ?(.*)',
-    desc: `TikTok Downloader — By ${OWNER_NAME}`,
-    type: 'download',
-  },
-  async (message, match) => {
-    let url = match || (message.reply_message && message.reply_message.text)
+export default {
+    name: 'tiktok',
+    category: 'Downloader', // 👈 Menu mein Downloader section mein show hoga
+    description: 'Download TikTok video without watermark',
+    aliases: ['tt', 'tiktokdl'],
+    usage: '.tt <tiktok link>',
     
-    // Check karein ke valid TikTok link hai ya nahi
-    if (!url || !isUrl(url) || !url.includes('tiktok.com')) {
-      return await message.send(
-        `╭━━━━━•❥•━━━━━╮
-   🎵 𝖳𝖨𝖪𝖳𝖮𝖪 𝖣𝖫 🎵
-╰━━━━━•❥•━━━━━╯
+    async run({ m, sock, reply }) {
+        try {
+            // 🛡️ Safe Text Extraction (Har framework ke liye)
+            const text = m?.body || m?.text || m?.message?.conversation || m?.message?.extendedTextMessage?.text || '';
+            
+            // Link nikalne ki koshish (text ya reply se)
+            let urlMatch = text.match(/https?:\/\/[^\s]+/g);
+            let url = urlMatch ? urlMatch[0] : null;
 
-*Example :*
-.tt <tiktok link>
+            if (!url && m?.quoted?.text) {
+                const quotedMatch = m.quoted.text.match(/https?:\/\/[^\s]+/g);
+                url = quotedMatch ? quotedMatch[0] : null;
+            }
 
-> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`
-      )
+            // Check valid TikTok link
+            if (!url || !url.includes('tiktok.com')) {
+                return await reply(`╭━━━━━•❥•━━━━━╮\n   🎵 *TIKTOK DL* 🎵\n╰━━━━━•❥•━━━━━╯\n\n*Example :*\n.tt <tiktok link>\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+            }
+
+            await reply('_⏳ Downloading TikTok video..._');
+
+            // TikWM API (No watermark HD video)
+            const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
+            const res = await fetch(apiUrl);
+            const json = await res.json();
+
+            if (json.code !== 0 || !json.data) {
+                throw new Error('Link might be invalid or private.');
+            }
+
+            const videoUrl = json.data.play || json.data.hdplay || json.data.wmplay;
+            const title = json.data.title || 'TikTok Video';
+            const author = json.data.author?.nickname || 'Unknown';
+            const music = json.data.music_info?.title || 'Original Audio';
+
+            const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n🎧 *Music:* ${music}\n\n*Downloaded by 👑 HaSSaN BrOvHi 👑* 🖤`;
+
+            // 🛡️ MEMORY SAFE: Direct URL se video send karein taake bot logout na ho
+            await sock.sendMessage(m.chat, { 
+                video: { url: videoUrl }, 
+                caption: caption,
+                mimetype: 'video/mp4'
+            }, { quoted: m });
+
+        } catch (err) {
+            console.error('TikTok DL Error:', err);
+            await reply(`❌ *Download failed!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+        }
     }
-
-    const statusMsg = await message.send('_⏳ Downloading TikTok video..._')
-
-    try {
-      // TikWM API (No watermark HD video)
-      const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`
-      const res = await fetch(apiUrl)
-      const json = await res.json()
-
-      if (json.code !== 0 || !json.data) {
-        throw new Error('Failed to fetch video. Link might be invalid or private.')
-      }
-
-      const videoUrl = json.data.play || json.data.hdplay || json.data.wmplay
-      const title = json.data.title || 'TikTok Video'
-      const author = json.data.author?.nickname || 'Unknown'
-      const music = json.data.music_info?.title || 'Original Audio'
-
-      // 🖤 AAPKA NAAM YAHAN SHOW HOGA 🖤
-      const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n🎧 *Music:* ${music}\n\n*Downloaded by ${OWNER_NAME}* 🖤\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`
-
-      // Video send kar rahe hain (bina memory crash kiye)
-      await message.sendFromUrl(videoUrl, { caption })
-      
-      // "Downloading..." wala message delete kar dein
-      try {
-        await message.client.sendMessage(message.jid, { delete: statusMsg.key })
-      } catch (e) {}
-
-    } catch (err) {
-      console.error('TikTok DL Error:', err)
-      await message.send(`❌ *Download failed!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`)
-      
-      try {
-        await message.client.sendMessage(message.jid, { delete: statusMsg.key })
-      } catch (e) {}
-    }
-  }
-)
+};
