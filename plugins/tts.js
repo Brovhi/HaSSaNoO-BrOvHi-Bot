@@ -1,8 +1,3 @@
-import { EdgeTTS } from 'node-edge-tts';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
-
 export default {
     name: 'tts',
     category: 'Tools',
@@ -18,36 +13,31 @@ export default {
                 return await reply('🎙️ *Text to Speech*\n\n*Usage:* `.tts <text>`\n*Example:* `.tts Hello, welcome to my bot!`');
             }
 
-            await reply('⏳ Generating voice note...');
+            await reply('⏳ Generating audio...');
 
-            // Temporary file path
-            const tmpFile = path.join(os.tmpdir(), `tts_${Date.now()}.mp3`);
+            // Direct Google TTS API
+            const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(text)}&tl=en&client=tw-ob`;
             
-            // Microsoft Edge TTS use karein (Free, No API Key)
-            const tts = new EdgeTTS(text, 'en-US-AriaNeural', {
-                rate: '+0%',
-                volume: '+0%',
-                pitch: '+0Hz'
+            const res = await fetch(url, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
             });
+
+            if (!res.ok) throw new Error('Failed to generate audio.');
             
-            await tts.ttsPromise(tmpFile);
-            
-            // Read the generated audio
-            const buffer = await fs.promises.readFile(tmpFile);
-            
-            // Send as voice note
+            const buffer = Buffer.from(await res.arrayBuffer());
+
+            // Send as standard Audio (ptt: false fixes the playback error)
             await sock.sendMessage(
                 jid, 
                 { 
                     audio: buffer, 
-                    mimetype: 'audio/mp4', 
-                    ptt: true 
+                    mimetype: 'audio/mpeg', 
+                    ptt: false 
                 }, 
                 { quoted: msg }
             );
-
-            // Cleanup
-            await fs.promises.unlink(tmpFile).catch(() => {});
 
         } catch (err) {
             console.error('TTS error:', err);
