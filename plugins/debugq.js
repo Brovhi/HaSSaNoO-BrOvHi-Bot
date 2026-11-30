@@ -1,43 +1,37 @@
 export default {
     name: 'debugq',
     category: 'Tools',
-    description: 'Show quoted message structure',
+    description: 'Show what m actually contains',
     aliases: ['dq'],
-    usage: '.debugq (reply to any message)',
+    usage: '.debugq (reply to image)',
 
-    async run({ m, sock, reply }) {
+    async run({ m, sock, reply, args, text }) {
         const lines = [];
-        lines.push('=== QUOTED DEBUG ===');
-        lines.push(`m.type: ${m?.type}`);
-        lines.push(`m.mtype: ${m?.mtype}`);
-        lines.push(`m.body: ${m?.body?.slice(0, 50)}`);
+        lines.push('=== M DEBUG ===');
 
-        lines.push(`m.quoted: ${m?.quoted ? 'EXISTS' : 'UNDEFINED'}`);
-        if (m?.quoted) {
-            lines.push(`  keys: ${Object.keys(m.quoted).join(',')}`);
-            lines.push(`  type: ${m.quoted.type}`);
-            lines.push(`  mtype: ${m.quoted.mtype}`);
-            lines.push(`  has message: ${!!m.quoted.message}`);
-            if (m.quoted.message) {
-                lines.push(`  message keys: ${Object.keys(m.quoted.message).join(',')}`);
-            }
-            lines.push(`  has download: ${typeof m.quoted.download}`);
-        }
+        // What args/text look like
+        lines.push(`args: ${JSON.stringify(args)}`);
+        lines.push(`text: ${JSON.stringify(text)}`);
 
-        lines.push(`m.msg: ${m?.msg ? 'EXISTS' : 'UNDEFINED'}`);
-        if (m?.msg) lines.push(`  keys: ${Object.keys(m.msg).join(',')}`);
+        // Try every property your framework might use
+        const props = ['body', 'text', 'message', 'msg', 'quoted', 'reply_message',
+                       'chat', 'from', 'sender', 'key', 'id', 'type', 'mtype',
+                       'isMedia', 'isImage', 'mimetype', 'caption'];
 
-        lines.push(`m.message keys: ${m?.message ? Object.keys(m.message).join(',') : 'NONE'}`);
-
-        // contextInfo
-        const ctx = m?.message?.extendedTextMessage?.contextInfo;
-        lines.push(`contextInfo: ${ctx ? 'EXISTS' : 'NONE'}`);
-        if (ctx) {
-            lines.push(`  has quotedMessage: ${!!ctx.quotedMessage}`);
-            if (ctx.quotedMessage) {
-                lines.push(`  quotedMessage keys: ${Object.keys(ctx.quotedMessage).join(',')}`);
+        for (const p of props) {
+            const v = m?.[p];
+            if (v === undefined) {
+                lines.push(`${p}: undefined`);
+            } else if (typeof v === 'object' && v !== null) {
+                lines.push(`${p}: OBJECT [${Object.keys(v).slice(0, 8).join(',')}${Object.keys(v).length > 8 ? '...' : ''}]`);
+            } else {
+                lines.push(`${p}: ${String(v).slice(0, 60)}`);
             }
         }
+
+        // List ALL keys of m
+        lines.push(`--- ALL m KEYS ---`);
+        lines.push(Object.keys(m || {}).join(','));
 
         lines.push('=== END ===');
 
