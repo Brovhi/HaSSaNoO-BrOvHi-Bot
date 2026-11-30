@@ -13,26 +13,49 @@ export default {
                 return await reply('🎙️ *Text to Speech*\n\n*Usage:* `.tts <text>`\n*Example:* `.tts Hello, welcome to my bot!`');
             }
 
-            // Limit to prevent spam/API crash
-            if (text.length > 500) {
-                return await reply('❌ Text is too long. Please keep it under 500 characters.');
-            }
-
             await reply('⏳ Generating audio...');
 
-            // StreamElements API (Free, no keys, no 200-char limit)
-            const url = `https://api.streamelements.com/kappa/v2/speech?voice=Brian&text=${encodeURIComponent(text)}`;
-            
-            const res = await fetch(url);
-            if (!res.ok) throw new Error('Failed to generate audio.');
-            
-            const buffer = Buffer.from(await res.arrayBuffer());
+            // Split text into chunks of 190 characters (Google TTS limit)
+            const chunks = [];
+            let currentChunk = '';
+            const words = text.split(' ');
 
-            // Send as standard Audio (ptt: false)
+            for (const word of words) {
+                if ((currentChunk + ' ' + word).length > 190) {
+                    chunks.push(currentChunk.trim());
+                    currentChunk = word;
+                } else {
+                    currentChunk += ' ' + word;
+                }
+            }
+            if (currentChunk.trim()) chunks.push(currentChunk.trim());
+
+            const buffers = [];
+
+            // Fetch audio for each chunk
+            for (const chunk of chunks) {
+                const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=en&client=tw-ob`;
+                const res = await fetch(url, {
+                    headers: {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                    }
+                });
+                
+                if (res.ok) {
+                    buffers.push(Buffer.from(await res.arrayBuffer()));
+                }
+            }
+
+            if (buffers.length === 0) throw new Error('Failed to generate audio.');
+
+            // Combine all audio chunks into one single audio file
+            const finalBuffer = Buffer.concat(buffers);
+
+            // Send as standard Audio
             await sock.sendMessage(
                 jid, 
                 { 
-                    audio: buffer, 
+                    audio: finalBuffer, 
                     mimetype: 'audio/mpeg', 
                     ptt: false 
                 }, 
