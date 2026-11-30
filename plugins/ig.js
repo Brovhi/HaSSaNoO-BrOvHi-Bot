@@ -1,6 +1,6 @@
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
-const { igdl } = require('btch-downloader'); // CJS import, safe for ESM bots
+const { igdl } = require('btch-downloader');
 
 export default {
     name: 'ig',
@@ -23,28 +23,48 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // btch-downloader resolves the URL and returns an array of media
             const data = await igdl(url);
+            
+            // Log the raw data to the console so we can debug if it fails again
+            console.log('[IG Debug] Raw API Response:', JSON.stringify(data, null, 2));
 
-            // Handle different response shapes from the package
-            const mediaItems =
-                Array.isArray(data) ? data :
-                data?.result ? data.result :
-                data?.data ? data.data : [];
+            // 🔍 Safely find the media URL regardless of how the API nests it
+            let mediaUrl = null;
+            const possibleSources = [
+                data?.url,
+                data?.result?.url,
+                data?.data?.url,
+                data?.result,
+                data?.data,
+                data
+            ];
 
-            if (!mediaItems.length) {
-                throw new Error('No downloadable media found. The post may be private.');
+            for (const source of possibleSources) {
+                if (!source) continue;
+                // If it's an array, take the first item
+                if (Array.isArray(source) && source.length > 0) {
+                    mediaUrl = source[0]?.url || source[0]?.download_url || source[0];
+                    if (typeof mediaUrl === 'object') mediaUrl = null; // reset if not a string
+                } 
+                // If it's a direct string
+                else if (typeof source === 'string' && source.startsWith('http')) {
+                    mediaUrl = source;
+                }
+                // If it's an object with a URL
+                else if (source?.url) {
+                    mediaUrl = source.url;
+                }
+
+                if (mediaUrl) break; // Stop once we find a valid URL
             }
 
-            const first = mediaItems[0];
-            const mediaUrl = first.url || first.download_url || first.video_url;
-            const isVideo = (first.type || '').toLowerCase() === 'video' || /\.mp4/i.test(mediaUrl);
+            if (!mediaUrl || typeof mediaUrl !== 'string') {
+                throw new Error('No downloadable media found. The post may be private or the link is invalid.');
+            }
 
-            if (!mediaUrl) throw new Error('Could not extract a direct media URL.');
-
-            // Download the media
+            const isVideo = mediaUrl.includes('.mp4') || !mediaUrl.includes('.jpg');
             const res = await fetch(mediaUrl);
-            if (!res.ok) throw new Error('Failed to download media file.');
+            if (!res.ok) throw new Error('Failed to download the media file from Instagram.');
 
             const buffer = Buffer.from(await res.arrayBuffer());
 
