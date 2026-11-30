@@ -8,32 +8,39 @@ export default {
     aliases: ['s', 'stiker', 'stick'],
     usage: '.sticker (reply to an image)',
 
-    async run({ m, sock, reply }) {
+    async run({ sock, msg, jid, quoted, reply }) {
         try {
-            // Get quoted or direct image
+            // 🔍 Find image: direct or quoted
             let target = null;
 
-            if (m?.message?.imageMessage) {
-                target = { key: m.key, message: m.message };
-            } else if (m?.quoted?.message?.imageMessage) {
-                target = { key: m.quoted.key, message: m.quoted.message };
-            } else if (m?.message?.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage) {
-                const ctx = m.message.extendedTextMessage.contextInfo;
-                target = {
-                    key: {
-                        remoteJid: m.key.remoteJid,
-                        id: ctx.stanzaId,
-                        participant: ctx.participant,
-                    },
-                    message: ctx.quotedMessage,
-                };
+            // Direct image (sent with .sticker as caption)
+            const content = msg?.message;
+            const inner = content?.ephemeralMessage?.message || content;
+
+            if (inner?.imageMessage) {
+                target = { key: msg.key, message: inner };
+            }
+            // Quoted image
+            else if (quoted?.message) {
+                let qMsg = quoted.message;
+                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
+                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
+
+                if (qMsg?.imageMessage) {
+                    target = {
+                        key: {
+                            remoteJid: jid,
+                            id: quoted.id,
+                            participant: quoted.participant,
+                        },
+                        message: qMsg,
+                    };
+                }
             }
 
             if (!target) {
                 return await reply('❌ Reply to an image with *.sticker*');
             }
-
-            try { if (m.react) await m.react('⏳'); } catch(e) {}
 
             const buffer = await downloadMediaMessage(
                 target,
@@ -53,13 +60,10 @@ export default {
                 .setQuality(80)
                 .toBuffer();
 
-            await sock.sendMessage(m.chat || m.from, { sticker }, { quoted: m });
-
-            try { if (m.react) await m.react('✅'); } catch(e) {}
+            await sock.sendMessage(jid, { sticker }, { quoted: msg });
 
         } catch (err) {
             console.error('Sticker error:', err);
-            try { if (m.react) await m.react('❌'); } catch(e) {}
             await reply(`❌ *Error:* ${err.message}`);
         }
     }
