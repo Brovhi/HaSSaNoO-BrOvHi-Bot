@@ -10,11 +10,11 @@ export default {
 
     async run({ m, sock, reply }) {
         try {
-            // 🔍 Detect image — direct or quoted
-            const isImage = m.type === 'imageMessage';
-            const isQuotedImage = m.quoted && (m.quoted.type === 'imageMessage' || m.quoted.mtype === 'imageMessage');
+            // 🔍 Check for image (direct or quoted)
+            const isDirect = m.type === 'imageMessage';
+            const isQuoted = m.quoted && (m.quoted.type === 'imageMessage' || m.quoted.mtype === 'imageMessage');
 
-            if (!isImage && !isQuotedImage) {
+            if (!isDirect && !isQuoted) {
                 return await reply(
                     '❌ *Reply to an image* with *.sticker* to convert it.\n\n*Example:* Send image → reply `.sticker`'
                 );
@@ -22,26 +22,51 @@ export default {
 
             try { if (m.react) await m.react('⏳'); } catch(e) {}
 
-            // 📥 Download the image
-            const targetMsg = isQuotedImage ? m.quoted : m;
-            const mediaMsg = targetMsg.message || targetMsg;
+            // 📥 Download image — try every method your bot might expose
+            let buffer;
 
-            const buffer = await downloadMediaMessage(
-                { ...targetMsg, message: mediaMsg.message || mediaMsg },
-                'buffer',
-                {},
-                { logger: console }
-            );
+            if (isQuoted) {
+                // Method 1: framework's built-in download
+                if (typeof m.quoted.download === 'function') {
+                    buffer = await m.quoted.download();
+                }
+                // Method 2: framework's m.download
+                else if (typeof m.download === 'function') {
+                    buffer = await m.download();
+                }
+                // Method 3: Baileys native — needs full quoted message wrapper
+                else if (m.quoted.message) {
+                    buffer = await downloadMediaMessage(
+                        { key: m.quoted.key, message: m.quoted.message },
+                        'buffer',
+                        {},
+                        { logger: console }
+                    );
+                }
+                // Method 4: m.quoted IS the inner content
+                else {
+                    buffer = await downloadMediaMessage(
+                        { key: m.key, message: { imageMessage: m.quoted } },
+                        'buffer',
+                        {},
+                        { logger: console }
+                    );
+                }
+            } else {
+                // Direct image
+                if (typeof m.download === 'function') {
+                    buffer = await m.download();
+                } else {
+                    buffer = await downloadMediaMessage(m, 'buffer', {}, { logger: console });
+                }
+            }
 
-            // Or fallback if the above structure doesn't match
-            const finalBuffer = buffer || await downloadMediaMessage(targetMsg, 'buffer', {}, { logger: console });
-
-            if (!finalBuffer || finalBuffer.length === 0) {
-                throw new Error('Could not download image.');
+            if (!buffer || buffer.length === 0) {
+                throw new Error('Failed to download image.');
             }
 
             // 🎨 Convert to sticker
-            const sticker = await new Sticker(finalBuffer)
+            const sticker = await new Sticker(buffer)
                 .setPack('HaSSaN BrOvHi MD')
                 .setAuthor('👑 HaSSaN BrOvHi 👑')
                 .setType(StickerTypes.FULL)
