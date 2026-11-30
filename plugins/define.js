@@ -8,7 +8,9 @@ export default {
     async run({ sock, msg, jid, args, reply }) {
         try {
             const word = args[0]?.toLowerCase();
-            if (!word) return await reply('📖 *Dictionary*\n\n*Usage:* `.define <word>`\n*Example:* `.define serendipity`');
+            if (!word) {
+                return await reply('📖 *Dictionary*\n\n*Usage:* `.define <word>`\n*Example:* `.define serendipity`');
+            }
 
             await reply('⏳ Searching dictionary...');
 
@@ -22,7 +24,11 @@ export default {
             const data = json[0];
             const meaning = data.meanings[0];
             const definition = meaning.definitions[0].definition;
-            const example = meaning.definitions[0].example ? `\n\n💡 *Example:* ${meaning.definitions[0].example}` : '';
+            
+            // Check if example exists
+            const example = meaning.definitions[0].example 
+                ? `\n\n💡 *Example:* ${meaning.definitions[0].example}` 
+                : '';
 
             const text = 
                 `📖 *Word:* ${data.word}\n` +
