@@ -1,4 +1,4 @@
-import downloader from 'primesave-dl';
+import { instagram } from '@jerrycoder/instagram-api';
 
 export default {
     name: 'ig',
@@ -21,29 +21,24 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // The package handles the API/scraping internally
-            const result = await downloader(url);
+            // The API returns a data object with the media URL
+            const result = await instagram(url);
 
-            if (!result.success) {
-                throw new Error(result.error || 'Could not fetch media. The post might be private.');
+            if (!result || !result.status || !result.data?.url) {
+                throw new Error(result.message || 'No media found. The post might be private.');
             }
 
-            // Find the best video or image option
-            const mediaOptions = result.options || [];
-            const bestOption = mediaOptions.find(o => o.type === 'Video') || mediaOptions.find(o => o.type === 'Image');
-
-            if (!bestOption) {
-                throw new Error('No downloadable video or image found in this post.');
-            }
+            const mediaUrl = result.data.url;
+            const mediaType = result.data.type; // 'video' or 'image'
 
             // Download the direct URL
-            const mediaRes = await fetch(bestOption.url);
+            const mediaRes = await fetch(mediaUrl);
             if (!mediaRes.ok) throw new Error('Failed to download media file.');
 
             const buffer = Buffer.from(await mediaRes.arrayBuffer());
 
             // Send based on type
-            if (bestOption.type === 'Video') {
+            if (mediaType === 'video') {
                 await sock.sendMessage(
                     jid,
                     {
