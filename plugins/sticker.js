@@ -1,34 +1,25 @@
-import './ffmpeg.js'; // must load before wa-sticker-formatter
-import { Sticker, StickerTypes } from 'wa-sticker-formatter';
+import { toWebp, addExif } from './stk.js';
 import { getMediaTarget, downloadMedia, job } from './media.js';
 
-// .circle / .round / .crop all use this file; the command name picks the shape.
-const SHAPES = {
-  circle: StickerTypes.CIRCLE,
-  round: StickerTypes.ROUNDED,
-  crop: StickerTypes.CROPPED,
-};
-
 export default {
-  name: 'circle',
-  aliases: ['round', 'crop'],
+  name: 'sticker',
+  aliases: ['s', 'stiker'],
   category: 'Tools',
-  description: 'Image to circle / rounded / cropped sticker',
-  usage: 'Reply to an image: .circle  .round  .crop',
+  description: 'Image/video to sticker (reply or caption)',
+  usage: '.s  or  .s pack|author',
   async run(ctx) {
     const target = getMediaTarget(ctx);
-    if (!target || target.type !== 'imageMessage') {
-      return ctx.reply('🖼️ Reply to an *image* with *.circle*, *.round* or *.crop*.');
-    }
+    if (!target) return ctx.reply('🖼️ Reply to an image or short video with *.s*, or send one with *.s* as the caption.');
+    const isVideo = target.type === 'videoMessage';
+    if (isVideo && Number(target.seconds) > 10) return ctx.reply('🎞️ Video must be 10 seconds or shorter.');
+    const [pack, author] = ctx.text.split('|').map((s) => s.trim());
+
     await job(ctx, async () => {
       const input = await downloadMedia(ctx, target);
-      const sticker = new Sticker(input, {
-        pack: ctx.config.botName,
-        author: ctx.config.ownerName,
-        type: SHAPES[ctx.command] || StickerTypes.CIRCLE,
-        quality: 50,
-      });
-      await ctx.sock.sendMessage(ctx.jid, { sticker: await sticker.toBuffer() }, { quoted: ctx.msg });
+      // A sticker in -> only rename it; image/video in -> convert first
+      const webp = target.type === 'stickerMessage' ? input : await toWebp(input, { video: isVideo, shape: 'full' });
+      const out = addExif(webp, pack || ctx.config.botName, author || ctx.config.ownerName);
+      await ctx.sock.sendMessage(ctx.jid, { sticker: out }, { quoted: ctx.msg });
     });
   },
 };
