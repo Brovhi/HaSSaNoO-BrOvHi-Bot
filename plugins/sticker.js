@@ -1,59 +1,94 @@
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { Sticker, StickerTypes } from 'wa-sticker-formatter';
 
-// 🔍 Safely extract image message from ANY structure
-function extractImage(m) {
+// 🔎 Deep-scan m for any image message
+function findImage(m) {
     if (!m) return null;
 
-    // Direct image
-    if (m.type === 'imageMessage' || m.mtype === 'imageMessage') {
-        return { source: 'direct', msg: m };
+    // 1. Direct image (user sent image with .sticker as caption)
+    const direct =
+        m.type === 'imageMessage' ||
+        m.mtype === 'imageMessage' ||
+        m.message?.imageMessage ||
+        m.msg?.imageMessage;
+    if (direct) {
+        return {
+            key: m.key,
+            message: m.message?.imageMessage ? m.message : (m.msg || m.message),
+            source: 'direct',
+        };
     }
 
-    // Quoted image — try every possible shape
-    const q = m.quoted;
+    // 2. Quoted — try every possible shape
+    const q = m.quoted || m.msg?.quoted || m.reply_message;
     if (q) {
-        if (q.type === 'imageMessage' || q.mtype === 'imageMessage') {
-            return { source: 'quoted', msg: q };
-        }
-        if (q.message?.imageMessage) {
-            return { source: 'quoted-wrapped', msg: q };
-        }
-        if (q.imageMessage) {
-            return { source: 'quoted-flat', msg: q };
+        const qImg =
+            q.type === 'imageMessage' ||
+            q.mtype === 'imageMessage' ||
+            q.message?.imageMessage ||
+            q.imageMessage ||
+            q.msg?.imageMessage;
+
+        if (qImg) {
+            // Build a proper Baileys-compatible wrapper
+            const quotedMessage =
+                q.message ||
+                (q.imageMessage ? { imageMessage: q.imageMessage } : null) ||
+                (q.msg?.imageMessage ? { imageMessage: q.msg.imageMessage } : null) ||
+                (q.mtype === 'imageMessage' ? q : null);
+
+            return {
+                key: q.key || m.key,
+                message: quotedMessage,
+                source: 'quoted',
+                quotedObj: q,
+            };
         }
     }
 
-    // Fallback — contextInfo quoted
+    // 3. contextInfo fallback
     const ctx = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     if (ctx?.imageMessage) {
-        return { source: 'context', msg: ctx };
+        return {
+            key: {
+                remoteJid: m.key.remoteJid,
+                id: m.message.extendedTextMessage.contextInfo.stanzaId,
+                participant: m.message.extendedTextMessage.contextInfo.participant,
+            },
+            message: ctx,
+            source: 'context',
+        };
     }
 
     return null;
 }
 
-// 📥 Download with fallbacks
-async function getBuffer(m, found) {
-    const target = found.msg;
-
-    // Try framework's download first
-    if (typeof target.download === 'function') {
-        try { return await target.download(); } catch (e) {}
+// 📥 Download with all fallbacks
+async function downloadImage(m, found) {
+    // 1. Framework's own download
+    const candidates = [found.quotedObj, m.quoted, m];
+    for (const c of candidates) {
+        if (c && typeof c.download === 'function') {
+            try {
+                const buf = await c.download();
+                if (buf?.length) return buf;
+            } catch (e) {
+                console.log('download() failed:', e.message);
+            }
+        }
     }
-    if (typeof m.download === 'function') {
-        try { return await m.download(); } catch (e) {}
-    }
 
-    // Try Baileys downloadMediaMessage
+    // 2. Baileys native
     try {
-        const wrapper = {
-            key: target.key || m.key,
-            message: target.message || { imageMessage: target },
-        };
-        return await downloadMediaMessage(wrapper, 'buffer', {}, { logger: console });
+        const buf = await downloadMediaMessage(
+            { key: found.key, message: found.message },
+            'buffer',
+            {},
+            { logger: console }
+        );
+        if (buf?.length) return buf;
     } catch (e) {
-        console.error('Baileys download failed:', e.message);
+        console.log('Baileys download failed:', e.message);
     }
 
     return null;
@@ -68,20 +103,35 @@ export default {
 
     async run({ m, sock, reply }) {
         try {
-            const found = extractImage(m);
+            const found = findImage(m);
 
             if (!found) {
+                // 📋 DUMP the whole m object so we can see exactly what your bot provides
+                console.log('=== STICKER DEBUG: no image found ===');
+                console.log('m.type:', m?.type);
+                console.log('m.mtype:', m?.mtype);
+                console.log('m.message keys:', m?.message ? Object.keys(m.message) : 'none');
+                console.log('m.quoted exists:', !!m?.quoted);
+                console.log('m.quoted keys:', m?.quoted ? Object.keys(m.quoted) : 'none');
+                console.log('m.msg keys:', m?.msg ? Object.keys(m.msg) : 'none');
+                console.log('m.reply_message:', !!m?.reply_message);
+                console.log('FULL m (trimmed):', JSON.stringify(m, (k, v) =>
+                    typeof v === 'string' && v.length > 200 ? v.slice(0, 200) + '...' : v
+                ).slice(0, 2000));
+
                 return await reply(
                     '❌ *Reply to an image* with *.sticker*\n\n*Example:* Send image → reply `.sticker`'
                 );
             }
 
+            console.log('✅ Image found via:', found.source);
+
             try { if (m.react) await m.react('⏳'); } catch(e) {}
 
-            const buffer = await getBuffer(m, found);
+            const buffer = await downloadImage(m, found);
 
             if (!buffer || buffer.length === 0) {
-                throw new Error('Failed to download image.');
+                throw new Error('Image found but download failed.');
             }
 
             const sticker = await new Sticker(buffer)
