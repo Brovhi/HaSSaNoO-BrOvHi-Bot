@@ -1,3 +1,7 @@
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const { igdl } = require('btch-downloader'); // CJS import, safe for ESM bots
+
 export default {
     name: 'ig',
     category: 'Downloader',
@@ -9,7 +13,7 @@ export default {
         try {
             const url = args[0]?.trim();
 
-            if (!url || !/instagram\.com/i.test(url)) {
+            if (!url || !/instagram\.com\/(reel|p|tv)\//i.test(url)) {
                 return await reply(
                     '📸 *Instagram Downloader*\n\n' +
                     '*Usage:* `.ig <instagram_url>`\n' +
@@ -19,49 +23,38 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // Direct API call — no npm packages needed
-            const apiUrl = `https://api.siputzx.my.id/api/d/ig?url=${encodeURIComponent(url)}`;
-            const res = await fetch(apiUrl);
-            const json = await res.json();
+            // btch-downloader resolves the URL and returns an array of media
+            const data = await igdl(url);
 
-            if (!json.status || !json.data || json.data.length === 0) {
-                throw new Error('Could not fetch media. The post might be private or the API is down.');
+            // Handle different response shapes from the package
+            const mediaItems =
+                Array.isArray(data) ? data :
+                data?.result ? data.result :
+                data?.data ? data.data : [];
+
+            if (!mediaItems.length) {
+                throw new Error('No downloadable media found. The post may be private.');
             }
 
-            const mediaItems = json.data;
-            const firstItem = mediaItems[0];
-            const mediaUrl = firstItem.url;
-            
-            // Check if it's a video based on the URL extension
-            const isVideo = mediaUrl.includes('.mp4') || !mediaUrl.includes('.jpg');
+            const first = mediaItems[0];
+            const mediaUrl = first.url || first.download_url || first.video_url;
+            const isVideo = (first.type || '').toLowerCase() === 'video' || /\.mp4/i.test(mediaUrl);
 
-            // Download the media directly into memory
-            const mediaRes = await fetch(mediaUrl);
-            if (!mediaRes.ok) throw new Error('Failed to download media file.');
+            if (!mediaUrl) throw new Error('Could not extract a direct media URL.');
 
-            const buffer = Buffer.from(await mediaRes.arrayBuffer());
+            // Download the media
+            const res = await fetch(mediaUrl);
+            if (!res.ok) throw new Error('Failed to download media file.');
 
-            // Send based on type
-            if (isVideo) {
-                await sock.sendMessage(
-                    jid,
-                    {
-                        video: buffer,
-                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
-                        mimetype: 'video/mp4',
-                    },
-                    { quoted: msg }
-                );
-            } else {
-                await sock.sendMessage(
-                    jid,
-                    {
-                        image: buffer,
-                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
-                    },
-                    { quoted: msg }
-                );
-            }
+            const buffer = Buffer.from(await res.arrayBuffer());
+
+            await sock.sendMessage(
+                jid,
+                isVideo
+                    ? { video: buffer, mimetype: 'video/mp4', caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑' }
+                    : { image: buffer, caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑' },
+                { quoted: msg }
+            );
 
         } catch (err) {
             console.error('IG error:', err);
