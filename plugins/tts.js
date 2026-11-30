@@ -13,22 +13,22 @@ export default {
                 return await reply('🎙️ *Text to Speech*\n\n*Usage:* `.tts <text>`\n*Example:* `.tts Hello, welcome to my bot!`');
             }
 
+            // Limit to prevent spam/API crash
+            if (text.length > 500) {
+                return await reply('❌ Text is too long. Please keep it under 500 characters.');
+            }
+
             await reply('⏳ Generating audio...');
 
-            // Direct Google TTS API
-            const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(text)}&tl=en&client=tw-ob`;
+            // StreamElements API (Free, no keys, no 200-char limit)
+            const url = `https://api.streamelements.com/kappa/v2/speech?voice=Brian&text=${encodeURIComponent(text)}`;
             
-            const res = await fetch(url, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
-            });
-
+            const res = await fetch(url);
             if (!res.ok) throw new Error('Failed to generate audio.');
             
             const buffer = Buffer.from(await res.arrayBuffer());
 
-            // Send as standard Audio (ptt: false fixes the playback error)
+            // Send as standard Audio (ptt: false)
             await sock.sendMessage(
                 jid, 
                 { 
