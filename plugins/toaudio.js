@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
-// 👇 This forces ffmpeg to use the bundled static binary
+// Force ffmpeg to use the static binary
 ffmpeg.setFfmpegPath(ffmpegPath);
 
 export default {
@@ -69,14 +69,14 @@ export default {
             // 4. Read the new MP3 file
             const audioBuffer = await fs.promises.readFile(tmpOut);
 
-            // 5. Send as MP3 Document (Guarantees it sends as an MP3 file)
+            // 5. Send as a playable Audio Message (Not a document)
             await sock.sendMessage(
                 jid,
                 { 
-                    document: audioBuffer, 
-                    mimetype: 'audio/mpeg',
-                    fileName: 'converted_audio.mp3',
-                    caption: '🎵 *Converted to MP3*\n\n> Powered by 👑 HaSSaN BrOvHi 👑'
+                    audio: audioBuffer, 
+                    mimetype: 'audio/mpeg', 
+                    ptt: false, 
+                    fileName: 'audio.mp3'
                 },
                 { quoted: msg }
             );
