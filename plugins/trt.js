@@ -25,22 +25,29 @@ export default {
 
             await reply('⏳ Translating to English...');
 
-            // Google Translate API with Browser User-Agent (Fixes the HTML error)
-            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(textToTranslate)}`;
-            
-            const res = await fetch(url, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36'
-                }
-            });
+            let translatedText = '';
 
-            const json = await res.json();
+            // Try PopCat API first (Very reliable, Auto-detect)
+            try {
+                const res = await fetch(`https://api.popcat.xyz/translate?to=en&text=${encodeURIComponent(textToTranslate)}`);
+                const json = await res.json();
+                if (json.translated) translatedText = json.translated;
+            } catch (e) {
+                console.log('PopCat failed, trying Google...');
+            }
 
-            // Extract the translated text from Google's array response
-            const translatedText = json[0].map(item => item[0]).join('');
+            // Fallback to Google API if PopCat fails
+            if (!translatedText) {
+                const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(textToTranslate)}`;
+                const res = await fetch(url, {
+                    headers: { 'User-Agent': 'Mozilla/5.0' }
+                });
+                const json = await res.json();
+                translatedText = json[0].map(item => item[0]).join('');
+            }
 
             if (!translatedText) {
-                throw new Error('Translation failed. Service might be busy.');
+                throw new Error('Translation failed. Please try again.');
             }
 
             await reply(`🌐 *Translated to English:*\n\n${translatedText}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
