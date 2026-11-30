@@ -1,14 +1,103 @@
-🤖 HaSSaN BrOvHi MD
+<div align="center">
 
-A fast, modular WhatsApp bot built on @whiskeysockets/baileys v7.
+<img src="https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg" alt="HaSSaN BrOvHi MD" width="420">
+
+# 🤖 HaSSaN BrOvHi MD
+
+A fast, modular WhatsApp bot built on [`@whiskeysockets/baileys`](https://github.com/WhiskeySockets/Baileys) v7.
 Plugin-based, low-memory, and crash-resistant.
 
-🔑 Step 1 — Generate your Session ID
+</div>
+
+---
+
+## 🔑 Step 1 — Generate your Session ID
 
 You need a Session ID before deploying the bot.
 
-Option A — Heroku (no PC needed)
+**Option A — Heroku (no PC needed)**
+1. Create a new Heroku app → **Deploy → GitHub** → connect this repo → **Deploy Branch**.
+2. **Resources** tab: turn **web ON** and **worker OFF**.
+3. Tap **Open app** to open your generator page.
 
-1. Create a new Heroku app → Deploy → GitHub → connect this repo → Deploy Branch.
-2. Resources tab: turn web ON and worker OFF.
-3. Tap Open app to open your generator page.
+**Option B — Locally / Termux / VPS**
+```bash
+npm install
+npm run pair
+```
+Then open `http://localhost:3000`.
+
+**Then, on the generator page:**
+1. Enter your WhatsApp number with country code (e.g. `923001234567`) and tap **Get pairing code**.
+2. In WhatsApp: **Settings → Linked devices → Link a device → Link with phone number instead**.
+3. Enter the 8-character code shown on the page.
+4. Your **Session ID** (`HASSAN~...`) arrives in your own WhatsApp chat. Copy it.
+
+> ⚠️ A Session ID gives full access to your WhatsApp account. Never share it or commit it to GitHub.
+> After you have your ID, turn the generator app **OFF** on Heroku.
+
+---
+
+## 🚀 Step 2 — Deploy the bot on Heroku
+
+1. Create a **second** Heroku app → **Deploy → GitHub** → this repo → **Deploy Branch**.
+2. **Settings → Config Vars**, add:
+   - `SESSION_ID` = your `HASSAN~...` ID
+   - `OWNER_NUMBER` = e.g. `923001234567`
+3. **Resources** tab: turn **worker ON** and **web OFF** (workers never sleep).
+4. **More → View logs** and wait for "connected as ...".
+
+> Heroku's disk is temporary and dynos restart daily. The bot re-logs in from `SESSION_ID` each time, but group settings (antilink/welcome/goodbye) reset on restart.
+
+### Run anywhere else
+```bash
+npm install
+export OWNER_NUMBER=923001234567
+export SESSION_ID="HASSAN~...."
+npm start
+```
+No Session ID? Run `npm start` and scan the QR, or set `PAIRING_NUMBER` to get a pairing code in the console.
+
+---
+
+## ✨ Commands
+
+| Category | Commands |
+|---|---|
+| 🌐 General | `.ping` `.alive` `.menu` `.owner` `.groupinfo` |
+| 🛡️ Admin | `.tagall` `.delete` / `.del` `.antilink on/off` `.welcome on/off` `.goodbye on/off` |
+
+Default prefix is `.` (change it in `config.js`).
+
+## ⚙️ Configuration (`config.js`)
+
+| Option | Description |
+|---|---|
+| `botName` | Bot display name |
+| `ownerNumber` | Owner number, digits only |
+| `prefix` | Command prefix (default `.`) |
+| `sessionName` | Session folder name |
+| `sessionId` | Session ID (use the `SESSION_ID` env var) |
+
+## ➕ Add a plugin
+
+Create a file in `plugins/`:
+
+```js
+export default {
+  name: 'hello',
+  category: 'General',
+  description: 'Say hello',
+  async run({ reply }) { await reply('Hello! 👋'); },
+};
+```
+
+Optional flags: `group`, `admin`, `botAdmin`, `owner`, `aliases`, `hidden`.
+
+## 🔒 Notes
+
+- Requires Node.js 20+.
+- Keep `session/`, `data/` and `.env` out of Git (already in `.gitignore`).
+- Use responsibly and follow WhatsApp's Terms of Service.
+
+**Owner:** HaSSaN BrOvHi
