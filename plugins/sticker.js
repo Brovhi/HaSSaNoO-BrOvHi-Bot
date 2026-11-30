@@ -3,7 +3,6 @@ import { Image } from 'node-webpmux';
 import crypto from 'crypto';
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
-// Bio Add Function
 async function addBio(webp, pack, author) {
     const img = new Image();
     await img.load(webp);
@@ -21,59 +20,52 @@ export default {
     category: 'General',
     description: 'Make sticker',
     
-    async run({ m, msg, reply, sock }) {
+    async run({ m, message, msg, reply, sock, client }) {
         try {
-            const msgObj = m || msg;
-            const clientObj = sock || msgObj?.client;
-
-            // 🛡️ Check if it's a reply
-            if (!msgObj) return await reply('⚠️ Reply to an image!');
+            const msgObj = m || message || msg;
+            const clientObj = sock || client;
             
-            let quotedMsg = msgObj.quoted;
-            
-            // Agar framework m.quoted nahi de raha, toh raw message se uthayein
-            const contextInfo = msgObj.message?.extendedTextMessage?.contextInfo || msgObj.msg?.contextInfo;
-            if (!quotedMsg && contextInfo?.quotedMessage) {
-                quotedMsg = {
-                    key: { remoteJid: msgObj.chat, id: contextInfo.stanzaId, participant: contextInfo.participant },
-                    message: contextInfo.quotedMessage
-                };
+            // 🛡️ Check contextInfo direct (Bypass framework errors)
+            const contextInfo = msgObj?.message?.extendedTextMessage?.contextInfo;
+            if (!contextInfo || !contextInfo.quotedMessage) {
+                return await reply('⚠️ Reply to an image with .sticker');
             }
 
-            if (!quotedMsg) {
-                return await reply('⚠️ Reply to an image!');
-            }
+            const quotedMsg = contextInfo.quotedMessage;
+            const type = Object.keys(quotedMsg)[0];
 
-            // Check karein ke image hai ya nahi
-            const type = Object.keys(quotedMsg.message || {})[0];
+            // Check agar image ya sticker hai
             if (type !== 'imageMessage' && type !== 'stickerMessage') {
-                return await reply('⚠️ Reply to an image (not text/video)!');
+                return await reply('⚠️ Please reply to an image (not text/video).');
             }
 
             await reply('⏳ Making sticker...');
 
-            // Media download karein
-            let buffer;
-            if (quotedMsg.download && typeof quotedMsg.download === 'function') {
-                buffer = await quotedMsg.download();
-            } else {
-                buffer = await downloadMediaMessage(quotedMsg, 'buffer', {}, clientObj);
-            }
+            // Image download karein
+            const msgToDownload = {
+                key: {
+                    remoteJid: msgObj.key.remoteJid,
+                    id: contextInfo.stanzaId,
+                    participant: contextInfo.participant
+                },
+                message: quotedMsg
+            };
 
-            if (!buffer) throw new Error('Download failed');
+            const buffer = await downloadMediaMessage(msgToDownload, 'buffer', {}, clientObj);
 
-            // WebP mein convert karein
+            if (!buffer) throw new Error('Failed to download image');
+
+            // WebP convert
             const webp = await sharp(buffer).resize(512, 512, { fit: 'contain' }).webp().toBuffer();
             
-            // Bio add karein
+            // Bio add
             const finalSticker = await addBio(webp, 'HaSSaN BrOvHi MD', 'HaSSaN BrOvHi');
 
-            // Send sticker
             await reply({ sticker: finalSticker });
 
         } catch (err) {
             console.error(err);
-            await reply(`❌ Error: ${err.message}`);
+            await reply(`❌ Sticker Error: ${err.message}`);
         }
     }
 };
