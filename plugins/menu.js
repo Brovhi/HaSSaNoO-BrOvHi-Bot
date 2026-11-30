@@ -1,63 +1,91 @@
-const MENU_IMG = 'https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg'; // 👈 Aapki Menu Pic
-const OWNER_NAME = '👑 HaSSaN BrOvHi 👑';
-const ORDER = ['General', 'Downloader', 'AI', 'Admin', 'Owner'];
-const ICONS = { General: '🌐', Downloader: '📥', AI: '🤖', Admin: '🛡️', Owner: '👑' };
+import { formatUptime } from '../lib/utils.js';
+
+const ORDER = ['General', 'Download', 'Tools', 'Admin', 'Owner'];
+const ICONS = { General: '🌐', Download: '📥', Tools: '🎨', Admin: '🛡️', Owner: '👑' };
+// Banner shown above the menu. Override with the MENU_IMAGE config var, or set to '' for text only.
+const IMAGE = process.env.MENU_IMAGE ?? 'https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg';
+const LINE = '──────────────';
+
+function access(p) {
+  if (p.owner) return '👑 Owner only';
+  if (p.admin) return '🛡️ Group admins';
+  if (p.group) return '👥 Groups only';
+  return '✅ Everyone';
+}
+
+/** ".menu play" -> detail card for one command */
+function detailCard(p, prefix) {
+  const aliases = (p.aliases || []).map((a) => prefix + a).join(', ') || '—';
+  return (
+    `╭─❖ *${prefix}${p.name.toUpperCase()}* ❖\n` +
+    `│ 📝 ${p.description || '—'}\n` +
+    `│ 💡 Usage: ${p.usage || prefix + p.name}\n` +
+    `│ 🔁 Aliases: ${aliases}\n` +
+    `│ 🔐 Access: ${access(p)}\n` +
+    `╰${LINE}❖`
+  );
+}
 
 export default {
   name: 'menu',
-  aliases: ['help', 'commands'],
+  aliases: ['help', 'commands', 'list'],
   category: 'General',
   description: 'Show all commands',
-  
-  async run({ m, sock, reply, plugins, prefix, config }) {
-    try {
-        // Group runnable plugins by category
-        const cats = {};
-        for (const p of plugins) {
-          if (typeof p.run !== 'function' || p.hidden) continue;
-          (cats[p.category || 'General'] ||= []).push(p);
-        }
-        
-        const names = [
-            ...ORDER.filter((c) => cats[c]), 
-            ...Object.keys(cats).filter((c) => !ORDER.includes(c))
-        ];
+  usage: '.menu  or  .menu <command>',
 
-        // 👇 Menu Header (Aapke Naam ke sath)
-        let out = `╭━━━〔 🤖 *${config.botName}* 〕━━━╮\n`;
-        out += `┃ 👑 Owner: ${OWNER_NAME}\n`;
-        out += `┃ 🔰 Prefix: *${prefix}*\n`;
-        out += `┃ 📦 Total Plugins: *${plugins.length}*\n`;
-        out += `╰━━━━━━━━━━━━━━━━━━━━╯\n`;
+  async run(ctx) {
+    const { reply, plugins, prefix, config, args, sock, jid, msg, pushName } = ctx;
+    const runnable = plugins.filter((p) => typeof p.run === 'function' && !p.hidden);
 
-        // Categories aur Commands list karein
-        for (const c of names) {
-          out += `\n${ICONS[c] || '📁'} *${c.toUpperCase()}*\n`;
-          for (const p of cats[c].sort((a, b) => a.name.localeCompare(b.name))) {
-            out += `  ◦ ${prefix}${p.name} — ${p.description || ''}\n`;
-          }
-        }
-        
-        // 👇 Footer Branding
-        out += `\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`;
-
-        // 🛡️ Safe Chat ID
-        const chatId = m?.chat || m?.from || (m?.key && m.key.remoteJid);
-
-        // Image ke sath Menu bhejein
-        if (sock && chatId) {
-            await sock.sendMessage(chatId, {
-                image: { url: MENU_IMG },
-                caption: out.trim()
-            }, { quoted: m });
-        } else {
-            // Agar sock/chatId na mile toh sirf text bhej de
-            await reply(out.trim());
-        }
-
-    } catch (err) {
-        console.error('Menu Error:', err);
-        await reply(`❌ Failed to load menu.\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`);
+    // ── .menu <command> ──
+    if (args[0]) {
+      const q = args[0].toLowerCase().replace(prefix, '');
+      const p = runnable.find((x) => x.name === q || (x.aliases || []).includes(q));
+      return reply(p ? detailCard(p, prefix) : `❌ No command named *${q}*. Type *${prefix}menu* to see all commands.`);
     }
+
+    // ── group by category ──
+    const cats = {};
+    for (const p of runnable) (cats[p.category || 'General'] ||= []).push(p);
+    const names = [...ORDER.filter((c) => cats[c]), ...Object.keys(cats).filter((c) => !ORDER.includes(c))];
+
+    const header =
+      `╔════════════════════╗\n` +
+      `   ✨ *${config.botName.toUpperCase()}* ✨\n` +
+      `╚════════════════════╝\n\n` +
+      `👋 Hello, *${pushName || 'there'}*!\n\n` +
+      `╭─❖ *BOT INFO* ❖\n` +
+      `│ 👑 Owner: ${config.ownerName}\n` +
+      `│ 🔰 Prefix: [ ${prefix} ]\n` +
+      `│ ⏱️ Uptime: ${formatUptime(process.uptime())}\n` +
+      `│ 📦 Commands: ${runnable.length}\n` +
+      `╰${LINE}❖`;
+
+    const list =
+      names
+        .map((c) => {
+          const rows = cats[c]
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((p) => `│ ➤ ${prefix}${p.name}`)
+            .join('\n');
+          return `╭─❖ ${ICONS[c] || '📁'} *${c.toUpperCase()}* ❖\n${rows}\n╰${LINE}❖`;
+        })
+        .join('\n\n') +
+      `\n\n💡 Type *${prefix}menu <command>* for details.\n_Powered by ${config.ownerName}_`;
+
+    // ── send: banner image + menu (single message if it fits, otherwise two) ──
+    if (IMAGE) {
+      try {
+        const full = `${header}\n\n${list}`;
+        if (full.length <= 1000) {
+          return await sock.sendMessage(jid, { image: { url: IMAGE }, caption: full }, { quoted: msg });
+        }
+        await sock.sendMessage(jid, { image: { url: IMAGE }, caption: header }, { quoted: msg });
+        return await reply(list);
+      } catch (e) {
+        console.error('[menu] image failed, sending text:', e?.message);
+      }
+    }
+    await reply(`${header}\n\n${list}`);
   },
 };
