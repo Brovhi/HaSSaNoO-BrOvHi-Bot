@@ -1,6 +1,64 @@
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { Sticker, StickerTypes } from 'wa-sticker-formatter';
 
+// 🔍 Safely extract image message from ANY structure
+function extractImage(m) {
+    if (!m) return null;
+
+    // Direct image
+    if (m.type === 'imageMessage' || m.mtype === 'imageMessage') {
+        return { source: 'direct', msg: m };
+    }
+
+    // Quoted image — try every possible shape
+    const q = m.quoted;
+    if (q) {
+        if (q.type === 'imageMessage' || q.mtype === 'imageMessage') {
+            return { source: 'quoted', msg: q };
+        }
+        if (q.message?.imageMessage) {
+            return { source: 'quoted-wrapped', msg: q };
+        }
+        if (q.imageMessage) {
+            return { source: 'quoted-flat', msg: q };
+        }
+    }
+
+    // Fallback — contextInfo quoted
+    const ctx = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    if (ctx?.imageMessage) {
+        return { source: 'context', msg: ctx };
+    }
+
+    return null;
+}
+
+// 📥 Download with fallbacks
+async function getBuffer(m, found) {
+    const target = found.msg;
+
+    // Try framework's download first
+    if (typeof target.download === 'function') {
+        try { return await target.download(); } catch (e) {}
+    }
+    if (typeof m.download === 'function') {
+        try { return await m.download(); } catch (e) {}
+    }
+
+    // Try Baileys downloadMediaMessage
+    try {
+        const wrapper = {
+            key: target.key || m.key,
+            message: target.message || { imageMessage: target },
+        };
+        return await downloadMediaMessage(wrapper, 'buffer', {}, { logger: console });
+    } catch (e) {
+        console.error('Baileys download failed:', e.message);
+    }
+
+    return null;
+}
+
 export default {
     name: 'sticker',
     category: 'Tools',
@@ -10,62 +68,22 @@ export default {
 
     async run({ m, sock, reply }) {
         try {
-            // 🔍 Check for image (direct or quoted)
-            const isDirect = m.type === 'imageMessage';
-            const isQuoted = m.quoted && (m.quoted.type === 'imageMessage' || m.quoted.mtype === 'imageMessage');
+            const found = extractImage(m);
 
-            if (!isDirect && !isQuoted) {
+            if (!found) {
                 return await reply(
-                    '❌ *Reply to an image* with *.sticker* to convert it.\n\n*Example:* Send image → reply `.sticker`'
+                    '❌ *Reply to an image* with *.sticker*\n\n*Example:* Send image → reply `.sticker`'
                 );
             }
 
             try { if (m.react) await m.react('⏳'); } catch(e) {}
 
-            // 📥 Download image — try every method your bot might expose
-            let buffer;
-
-            if (isQuoted) {
-                // Method 1: framework's built-in download
-                if (typeof m.quoted.download === 'function') {
-                    buffer = await m.quoted.download();
-                }
-                // Method 2: framework's m.download
-                else if (typeof m.download === 'function') {
-                    buffer = await m.download();
-                }
-                // Method 3: Baileys native — needs full quoted message wrapper
-                else if (m.quoted.message) {
-                    buffer = await downloadMediaMessage(
-                        { key: m.quoted.key, message: m.quoted.message },
-                        'buffer',
-                        {},
-                        { logger: console }
-                    );
-                }
-                // Method 4: m.quoted IS the inner content
-                else {
-                    buffer = await downloadMediaMessage(
-                        { key: m.key, message: { imageMessage: m.quoted } },
-                        'buffer',
-                        {},
-                        { logger: console }
-                    );
-                }
-            } else {
-                // Direct image
-                if (typeof m.download === 'function') {
-                    buffer = await m.download();
-                } else {
-                    buffer = await downloadMediaMessage(m, 'buffer', {}, { logger: console });
-                }
-            }
+            const buffer = await getBuffer(m, found);
 
             if (!buffer || buffer.length === 0) {
                 throw new Error('Failed to download image.');
             }
 
-            // 🎨 Convert to sticker
             const sticker = await new Sticker(buffer)
                 .setPack('HaSSaN BrOvHi MD')
                 .setAuthor('👑 HaSSaN BrOvHi 👑')
@@ -73,19 +91,14 @@ export default {
                 .setQuality(80)
                 .toBuffer();
 
-            // 📤 Send sticker
-            await sock.sendMessage(
-                m.chat || m.from,
-                { sticker },
-                { quoted: m }
-            );
+            await sock.sendMessage(m.chat || m.from, { sticker }, { quoted: m });
 
             try { if (m.react) await m.react('✅'); } catch(e) {}
 
         } catch (err) {
-            console.error('Sticker Plugin Error:', err);
+            console.error('Sticker Error:', err);
             try { if (m.react) await m.react('❌'); } catch(e) {}
-            await reply(`❌ *Error:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+            await reply(`❌ *Error:* ${err.message}`);
         }
     }
 };
