@@ -4,38 +4,45 @@ const { Sticker, StickerTypes } = require('wa-sticker-formatter');
 const PACK_NAME = 'MyBot';
 const AUTHOR = 'Bot';
 
-/**
- * Get image from message or quoted message
- */
+// Unwrap WhatsApp's nested message wrappers
+function unwrap(m) {
+  if (!m) return m;
+  if (m.ephemeralMessage) return unwrap(m.ephemeralMessage.message);
+  if (m.viewOnceMessage) return unwrap(m.viewOnceMessage.message);
+  if (m.viewOnceMessageV2) return unwrap(m.viewOnceMessageV2.message);
+  if (m.documentWithCaptionMessage) return unwrap(m.documentWithCaptionMessage.message);
+  return m;
+}
+
+// Get image (direct or quoted)
 function getImageMessage(msg) {
   const m = msg.message;
   if (!m) return null;
+  if (m.imageMessage) return msg;
 
-  if (m.imageMessage) return m;
-
-  const quoted = m.extendedTextMessage?.contextInfo?.quotedMessage;
-  if (quoted?.imageMessage) {
-    return { ...msg, message: quoted };
+  const quotedRaw = m.extendedTextMessage?.contextInfo?.quotedMessage;
+  if (quotedRaw) {
+    const quoted = unwrap(quotedRaw);
+    if (quoted.imageMessage) return { ...msg, message: quoted };
   }
-
   return null;
 }
 
-/**
- * Get command text
- */
+// Extract command from text/caption
 function getCommand(msg) {
   const m = msg.message;
   const text =
     m?.conversation ||
     m?.extendedTextMessage?.text ||
     m?.imageMessage?.caption ||
+    m?.videoMessage?.caption ||
     '';
   return text.trim().toLowerCase().split(/\s+/)[0]?.replace(/^[!/#.]/, '') || '';
 }
 
 module.exports = {
   name: 'sticker',
+  commands: ['sticker', 's', 'stiker'],
 
   async run(sock, msg) {
     const from = msg.key.remoteJid;
@@ -54,10 +61,17 @@ module.exports = {
         );
       }
 
-      // Download image
-      const buffer = await downloadMediaMessage(imageMsg, 'buffer', {}, { logger: console });
+      const buffer = await downloadMediaMessage(
+        imageMsg,
+        'buffer',
+        {},
+        { logger: console }
+      );
 
-      // Convert to sticker
+      if (!buffer || buffer.length === 0) {
+        throw new Error('Could not download image.');
+      }
+
       const sticker = await new Sticker(buffer)
         .setPack(PACK_NAME)
         .setAuthor(AUTHOR)
