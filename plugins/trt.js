@@ -1,3 +1,5 @@
+import { translate } from 'node-google-translator';
+
 export default {
     name: 'trt',
     category: 'Tools',
@@ -25,17 +27,14 @@ export default {
 
             await reply('⏳ Translating to English...');
 
-            // Free Google Translate API (Auto-detect language)
-            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(textToTranslate)}`;
-            const res = await fetch(url);
-            const json = await res.json();
+            // Use the robust library (no API key needed)
+            const result = await translate(textToTranslate, { to: 'en' });
 
-            // Parse the nested array response
-            const translatedText = json[0].map(item => item[0]).join('');
+            if (!result || !result.text) {
+                throw new Error('Translation failed. The service might be busy.');
+            }
 
-            if (!translatedText) throw new Error('Translation failed.');
-
-            await reply(`🌐 *Translated to English:*\n\n${translatedText}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
+            await reply(`🌐 *Translated to English:*\n\n${result.text}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
 
         } catch (err) {
             console.error('Translate error:', err);
