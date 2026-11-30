@@ -1,28 +1,22 @@
 export default {
     name: 'tt',
-    category: 'General',
+    category: 'Downloader',
     description: 'Download TikTok video',
     
     async run({ m, message, msg, reply, args, text }) {
         try {
-            const msgObj = m || message || msg;
             let url = null;
 
-            // 🛡️ 1. Check args (Array)
+            // 🛡️ 1. Pehle args check karein (Command ke baad ki cheezein)
             if (args && Array.isArray(args)) {
-                url = args.find(a => typeof a === 'string' && a.includes('http'));
+                url = args.find(a => String(a).includes('http'));
             }
 
-            // 🛡️ 2. Check text (String check taake match crash na kare)
+            // 🛡️ 2. Agar args mein nahi mila, toh text ko String banakar check karein
             if (!url) {
-                let rawText = "";
-                if (typeof text === 'string') rawText = text;
-                else if (msgObj?.message?.conversation) rawText = msgObj.message.conversation;
-                else if (msgObj?.message?.extendedTextMessage?.text) rawText = msgObj.message.extendedTextMessage.text;
-                
-                if (typeof rawText === 'string' && rawText.length > 0) {
-                    const match = rawText.match(/(https?:\/\/[^\s]+)/g);
-                    if (match) url = match[0];
+                const raw = String(m?.body || message?.body || text || '');
+                if (raw.includes('http')) {
+                    url = raw.split(' ').find(word => word.includes('http'));
                 }
             }
 
@@ -43,7 +37,7 @@ export default {
             await reply({ video: buffer, caption: 'Downloaded by HaSSaN BrOvHi 👑' });
 
         } catch (err) {
-            console.error(err);
+            console.error('TikTok Error:', err);
             await reply(`❌ Error: ${err.message}`);
         }
     }
