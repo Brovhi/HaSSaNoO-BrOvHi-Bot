@@ -1,5 +1,3 @@
-import { translate } from 'node-google-translator';
-
 export default {
     name: 'trt',
     category: 'Tools',
@@ -11,7 +9,7 @@ export default {
         try {
             let textToTranslate = args.join(' ');
 
-            // If no text typed, check if they replied to a message
+            // Agar text nahi likha, toh reply kiye gaye message ko check karein
             if (!textToTranslate && quoted?.message) {
                 const qMsg = quoted.message;
                 textToTranslate = 
@@ -27,14 +25,16 @@ export default {
 
             await reply('⏳ Translating to English...');
 
-            // Use the robust library (no API key needed)
-            const result = await translate(textToTranslate, { to: 'en' });
+            // MyMemory API (100% Free, No keys, No HTML errors)
+            const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(textToTranslate)}&langpair=auto|en`;
+            const res = await fetch(url);
+            const json = await res.json();
 
-            if (!result || !result.text) {
-                throw new Error('Translation failed. The service might be busy.');
+            if (!json.responseData || !json.responseData.translatedText) {
+                throw new Error('Translation failed. Service might be busy.');
             }
 
-            await reply(`🌐 *Translated to English:*\n\n${result.text}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
+            await reply(`🌐 *Translated to English:*\n\n${json.responseData.translatedText}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
 
         } catch (err) {
             console.error('Translate error:', err);
