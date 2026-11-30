@@ -18,23 +18,14 @@ export default {
             if (inner?.imageMessage) {
                 target = { key: msg.key, message: inner };
             }
-            // Quoted image (including View Once)
+            // Quoted image
             else if (quoted?.message) {
                 let qMsg = quoted.message;
-                // Unwrap View Once layer
                 if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
                 if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
                 if (qMsg.viewOnceMessageV2) qMsg = qMsg.viewOnceMessageV2.message;
 
                 if (qMsg?.imageMessage) {
-                    // 🔍 Key check: ensure media path exists
-                    const img = qMsg.imageMessage;
-                    if (!img.url && !img.directPath) {
-                        return await reply(
-                            '❌ The image in this message has expired or its media path is missing.\n' +
-                            'Please try sending a new image and then use .vv'
-                        );
-                    }
                     target = {
                         key: {
                             remoteJid: jid,
@@ -50,7 +41,7 @@ export default {
                 return await reply('❌ Reply to an image with *.vv*');
             }
 
-            // Download (with timeout protection)
+            // Download — just try (same as sticker, which works)
             let buffer;
             try {
                 buffer = await downloadMediaMessage(
@@ -62,13 +53,13 @@ export default {
             } catch (dlErr) {
                 console.error('[vv] download failed:', dlErr.message);
                 return await reply(
-                    '❌ Unable to download this image (the media may have expired or the link is invalid).\n' +
-                    'Please ask the sender to resend, then try again.'
+                    '❌ Could not download this image.\n' +
+                    'The media link may have expired — try a fresh image.'
                 );
             }
 
             if (!buffer || !buffer.length) {
-                throw new Error('Downloaded content is empty');
+                throw new Error('Empty buffer');
             }
 
             await sock.sendMessage(
