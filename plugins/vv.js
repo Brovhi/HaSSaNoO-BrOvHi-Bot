@@ -9,24 +9,17 @@ export default {
 
     async run({ sock, msg, jid, quoted, reply }) {
         try {
-            // 1. INSTANT ROAST: Check if they are trying to steal a View Once message
-            if (quoted?.message && (quoted.message.viewOnceMessage || quoted.message.viewOnceMessageV2)) {
-                return await reply(
-                    '🛑 *Nice try.*\n\n' +
-                    'WhatsApp blocks View Once media from being downloaded on Web bots. ' +
-                    'Tell your challenger to learn how Meta\'s servers work before talking trash. 😂👑'
-                );
-            }
-
             let target = null;
+            let isViewOnceStub = false;
+
             const content = msg?.message;
             const inner = content?.ephemeralMessage?.message || content;
 
-            // 2. If they sent an image directly (with .vv as caption)
+            // 1. If they sent a normal image directly
             if (inner?.imageMessage) {
                 target = { key: msg.key, message: inner };
             }
-            // 3. If they are replying to a normal image (Exact same logic as sticker)
+            // 2. If they are replying to an image
             else if (quoted?.message) {
                 let qMsg = quoted.message;
                 if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
@@ -34,6 +27,10 @@ export default {
                 if (qMsg.viewOnceMessageV2) qMsg = qMsg.viewOnceMessageV2.message;
 
                 if (qMsg?.imageMessage) {
+                    // 🚨 DETECT VIEW ONCE STUB: If URL is missing, it's a View Once image
+                    if (!qMsg.imageMessage.url && !qMsg.imageMessage.directPath) {
+                        isViewOnceStub = true;
+                    }
                     target = {
                         key: {
                             remoteJid: jid,
@@ -49,25 +46,30 @@ export default {
                 return await reply('❌ Reply to a *normal image* with *.vv*');
             }
 
-            // 4. Download the normal image
+            // 🛑 ROAST HIM 🛑
+            if (isViewOnceStub) {
+                return await reply(
+                    '🛑 *Nice try.*\n\n' +
+                    'WhatsApp blocks View Once media from being downloaded on Web bots. ' +
+                    'Tell your challenger to learn how Meta\'s servers work before talking trash. 😂👑'
+                );
+            }
+
+            // Download normal image
             let buffer;
             try {
-                buffer = await downloadMediaMessage(
-                    target,
-                    'buffer',
-                    {},
-                    { logger: console }
-                );
+                buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: console });
             } catch (dlErr) {
-                console.error('[vv] download failed:', dlErr.message);
-                return await reply('❌ Could not download this image. It might have expired.');
+                // If it still fails, roast him again just in case
+                if (dlErr.message.includes('URL') || dlErr.message.includes('directPath') || dlErr.message.includes('media key')) {
+                     return await reply('🛑 *Nice try.*\n\nWhatsApp blocks View Once media from Web bots. 😂👑');
+                }
+                return await reply('❌ Could not download this image. The network might be slow.');
             }
 
-            if (!buffer || !buffer.length) {
-                throw new Error('Empty buffer');
-            }
+            if (!buffer || !buffer.length) throw new Error('Empty buffer');
 
-            // 5. Send it back as a View Once image
+            // Send it back as View Once
             await sock.sendMessage(
                 jid,
                 {
