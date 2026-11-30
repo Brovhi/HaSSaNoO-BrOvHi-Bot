@@ -9,7 +9,7 @@ const rank = (c) => { const i = ORDER.indexOf(c.toLowerCase()); return i === -1 
 // WhatsApp names can contain line breaks / symbols that break the layout.
 const cleanName = (n = '') => n.replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 25);
 // Banner shown above the menu. Override with the MENU_IMAGE config var, or set to '' for text only.
-const IMAGE = process.env.MENU_IMAGE ?? 'https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg';
+const IMAGE = process.env.MENU_IMAGE ?? 'https://i.ibb.co/kVSm2NnX/jawadmd.jpg';
 const LINE = '──────────────';
 
 function access(p) {
