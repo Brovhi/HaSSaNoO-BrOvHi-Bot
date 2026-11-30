@@ -5,24 +5,35 @@ export default {
     aliases: ['ask'],
     usage: '.ai <question>',
     
-    async run({ m, sock, reply }) {
+    // 👇 Maine yahan 'text' aur 'args' bhi add kar diye hain taake kisi bhi framework mein chal jaye
+    async run({ m, sock, reply, text, args }) {
         try {
-            // Text nikalne ka safe tareeqa
-            const text = m.body || m.text || '';
-            const query = text.split(' ').slice(1).join(' ').trim();
+            // 🛡️ Safe Text Extraction (Crash-proof)
+            let query = '';
+            if (m && m.body) {
+                query = m.body.split(' ').slice(1).join(' ').trim();
+            } else if (args && Array.isArray(args)) {
+                query = args.join(' ').trim();
+            } else if (text) {
+                query = text.replace(/^\.?(ai|ask)\s*/i, '').trim();
+            }
 
             // Agar user ne koi sawal nahi poocha
             if (!query) {
-                return await reply(`🧠 *Usage:* ${global.prefix || '.'}ai <your question>\n\n*Example:* ${global.prefix || '.'}ai Who made you?`);
+                return await reply(`🧠 *Usage:* .ai <your question>\n\n*Example:* .ai Who made you?`);
             }
 
-            // Processing Reaction
-            try { await m.react('🧠'); } catch(e) {}
-            
-            // Typing indicator
-            try { await sock.sendPresenceUpdate('composing', m.chat); } catch(e) {}
+            // React (Safe check)
+            try { 
+                if (m && typeof m.react === 'function') await m.react('🧠'); 
+            } catch(e) {}
 
-            // 🎭 AI ki Personality (Aapka Naam aur Shehar)
+            // Typing indicator (Safe check)
+            try { 
+                if (sock && m) await sock.sendPresenceUpdate('composing', m.chat || m.from); 
+            } catch(e) {}
+
+            // 🎭 AI Personality
             const systemPrompt = `You are HaSSaN BrOvHi MD, a smart WhatsApp AI bot created by HaSSaN BrOvHi.
 Rules:
 1. If asked who made you or who is your owner, say: "I am created by 👑 HaSSaN BrOvHi 👑. He is a genius developer and my boss."
@@ -41,7 +52,7 @@ Rules:
 
             if (!aiReply) throw new Error('AI returned an empty response.');
 
-            // Reply to the user with your branding
+            // Reply with branding
             await reply(`🧠 *AI Response:*\n\n${aiReply.trim()}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
 
         } catch (err) {
