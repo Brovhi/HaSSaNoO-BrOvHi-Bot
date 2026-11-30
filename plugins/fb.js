@@ -1,41 +1,44 @@
-import axios from 'axios';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const { fbdown } = require('btch-downloader');
 
 export default {
     name: 'fb',
     category: 'Downloader',
-    description: 'Download Facebook video',
-    aliases: ['facebook'],
-    async run({ m, message, msg, client, sock, reply, args }) {
+    description: 'Download Facebook videos',
+    aliases: ['facebook', 'fbdl'],
+    usage: '.fb <facebook_url>',
+
+    async run({ sock, msg, jid, args, reply }) {
         try {
-            const msgObj = m || message || msg;
-            const clientObj = client || sock;
-            const chatId = msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
+            const url = args[0]?.trim();
+            if (!url || !/facebook\.com|fb\.watch/i.test(url)) {
+                return await reply('📘 *Facebook Downloader*\n\n*Usage:* `.fb <facebook_url>`');
+            }
 
-            let url = args && args.length > 0 ? args.find(a => String(a).includes('facebook') || String(a).includes('fb')) : null;
-            if (!url) return await reply('⚠️ Example: .fb <facebook link>');
+            await reply('⏳ Fetching Facebook video...');
 
-            await reply('⏳ Downloading Facebook video...');
+            const data = await fbdown(url);
+            if (!data || !data.HD && !data.Normal) {
+                throw new Error('No video found. The link might be private or invalid.');
+            }
 
-            let videoUrl = null;
-            try {
-                const res = await axios.get(`https://btch-downloader-api-green.vercel.app/api/download/facebook?url=${encodeURIComponent(url)}`, { timeout: 20000 });
-                if (res.data?.success && res.data?.normalized?.media?.[0]) videoUrl = res.data.normalized.media[0].url;
-            } catch(e) {}
+            const videoUrl = data.HD || data.Normal;
+            
+            // Download the video
+            const res = await fetch(videoUrl);
+            if (!res.ok) throw new Error('Failed to download video file.');
+            const buffer = Buffer.from(await res.arrayBuffer());
 
-            if (!videoUrl) throw new Error('Failed to fetch video. Link might be private.');
-
-            const videoRes = await axios.get(videoUrl, { responseType: 'arraybuffer' });
-            const buffer = Buffer.from(videoRes.data);
-
-            await clientObj.sendMessage(chatId, { 
-                document: buffer, 
+            await sock.sendMessage(jid, {
+                video: buffer,
                 mimetype: 'video/mp4',
-                fileName: `FB_Video_${Date.now()}.mp4`,
-                caption: `📘 *Facebook Video*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑` 
-            }, { quoted: msgObj });
+                caption: `📘 *Downloaded from Facebook*\n\n> Powered by 👑 HaSSaN BrOvHi 👑`
+            }, { quoted: msg });
 
         } catch (err) {
-            await reply(`❌ Error: ${err.message}`);
+            console.error('FB error:', err);
+            await reply(`❌ *Error:* ${err.message}`);
         }
     }
 };
