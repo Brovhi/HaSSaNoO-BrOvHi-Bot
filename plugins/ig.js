@@ -1,48 +1,67 @@
-import { getVideo } from 'reelflow';
+import { instagram } from '@xazepysk/scrapers/Download';
 
 export default {
     name: 'ig',
     category: 'Downloader',
-    description: 'Download Instagram reels',
+    description: 'Download Instagram reels, posts, and carousels',
     aliases: ['instagram', 'igdl'],
-    usage: '.ig <instagram_reel_url>',
+    usage: '.ig <instagram_url>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const url = args[0]?.trim();
 
-            if (!url || !/instagram\.com\/(reel|p)\//i.test(url)) {
+            if (!url || !/instagram\.com\/(reel|p|tv)\//i.test(url)) {
                 return await reply(
                     '📸 *Instagram Downloader*\n\n' +
-                    '*Usage:* `.ig <instagram_reel_url>`\n' +
+                    '*Usage:* `.ig <instagram_url>`\n' +
                     '*Example:* `.ig https://www.instagram.com/reel/ABC123/`'
                 );
             }
 
-            await reply('⏳ Fetching Instagram reel...');
+            await reply('⏳ Fetching Instagram media...');
 
-            // reelflow: one call returns the direct video URL
-            const info = await getVideo(url);
+            // The scraper returns an array of media items
+            const mediaItems = await instagram(url);
 
-            if (!info?.videoUrl) {
-                throw new Error('No video found. The post may be private or not a reel.');
+            if (!mediaItems || mediaItems.length === 0) {
+                throw new Error('No media found. The post may be private or unavailable.');
             }
 
-            // Download the video buffer
-            const res = await fetch(info.videoUrl);
-            if (!res.ok) throw new Error('Failed to download video file.');
+            const firstItem = mediaItems[0];
 
-            const buffer = Buffer.from(await res.arrayBuffer());
+            // Download the direct URL from the scraper
+            const mediaRes = await fetch(firstItem.url);
+            if (!mediaRes.ok) throw new Error('Failed to download media file.');
 
-            await sock.sendMessage(
-                jid,
-                {
-                    video: buffer,
-                    caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
-                    mimetype: 'video/mp4',
-                },
-                { quoted: msg }
-            );
+            const buffer = Buffer.from(await mediaRes.arrayBuffer());
+
+            if (firstItem.type === 'video') {
+                await sock.sendMessage(
+                    jid,
+                    {
+                        video: buffer,
+                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
+                        mimetype: 'video/mp4',
+                    },
+                    { quoted: msg }
+                );
+            } else if (firstItem.type === 'image') {
+                await sock.sendMessage(
+                    jid,
+                    {
+                        image: buffer,
+                        caption: '📸 Downloaded from Instagram\n\n> Powered by 👑 HaSSaN BrOvHi 👑',
+                    },
+                    { quoted: msg }
+                );
+            } else {
+                throw new Error(`Unsupported media type: ${firstItem.type}`);
+            }
+
+            if (mediaItems.length > 1) {
+                await reply(`ℹ️ This post has ${mediaItems.length} items. Sent the first one.`);
+            }
 
         } catch (err) {
             console.error('IG error:', err);
