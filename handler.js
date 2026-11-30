@@ -55,22 +55,31 @@ export async function handleMessage(sock, msg) {
   if (!msg.message || !key?.remoteJid) return;
 
   const jid = key.remoteJid;
-  if (key.fromMe) return;                                   // never react to ourselves
+  const selfIds = [sock.user?.id, sock.user?.lid].filter(Boolean);
   if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
 
   const ts = Number(msg.messageTimestamp) || 0;
   if (ts && Date.now() / 1000 - ts > config.maxMessageAgeSec) return; // stale / replayed
 
   const isGroup = jid.endsWith('@g.us');
-  const senderIds = (isGroup
-    ? [key.participant, key.participantAlt, msg.participant]
-    : [jid, key.remoteJidAlt]
+  const senderIds = (key.fromMe
+    ? selfIds
+    : isGroup
+      ? [key.participant, key.participantAlt, msg.participant]
+      : [jid, key.remoteJidAlt]
   ).filter(Boolean);
   if (!senderIds.length || isBlocked(senderIds)) return;
 
   const content = getContent(msg.message);
   const body = extractText(content).trim();
   if (!body) return;
+
+  // The bot runs on your own account: from yourself accept only typed commands,
+  // and in private chats only from "Message yourself".
+  if (key.fromMe) {
+    if (!body.startsWith(config.prefix)) return;
+    if (!isGroup && !selfIds.some((id) => userOf(id) === userOf(jid))) return;
+  }
 
   const prefix = config.prefix;
   const isCmd = body.startsWith(prefix);
@@ -102,7 +111,7 @@ export async function handleMessage(sock, msg) {
   }
 
   const ownerCandidates = [...senderIds, senderParticipant?.phoneNumber, senderParticipant?.jid];
-  const isOwner = ownerCandidates.filter(Boolean).some((j) => ownerNumbers.has(userOf(j)));
+  const isOwner = !!key.fromMe || ownerCandidates.filter(Boolean).some((j) => ownerNumbers.has(userOf(j)));
 
   const quotedInfo = getContextInfo(content);
   const quoted = quotedInfo?.stanzaId
@@ -171,4 +180,5 @@ export async function handleParticipantsUpdate(sock, update) {
       console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
     }
   }
-}
+  }
+                     
