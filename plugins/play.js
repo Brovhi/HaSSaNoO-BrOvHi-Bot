@@ -1,25 +1,35 @@
-import { resolveVideo, downloadAudio } from '../lib/yt.js';
-import { job, credit } from '../lib/media.js';
+// plugins/play.js
+module.exports = {
+  name: "play",
+  description: "Send an audio track from a direct URL",
 
-export default {
-  name: 'play',
-  category: 'Download',
-  description: 'Search YouTube and send the song',
-  usage: '.play <song name>',
-  async run(ctx) {
-    if (!ctx.text) return ctx.reply('🎵 Usage: *.play <song name>*');
-    await job(ctx, async () => {
-      const v = await resolveVideo(ctx.text);
-      if (v.seconds > 20 * 60) throw new Error('Video is too long (max 20 minutes).');
-      const info = `🎵 *${v.title}*\n👤 ${v.author || ''}\n⏱️ ${v.duration || v.seconds + 's'}`;
-      if (v.thumbnail) await ctx.sock.sendMessage(ctx.jid, { image: { url: v.thumbnail }, caption: info + credit(ctx) }, { quoted: ctx.msg });
-      const { buffer, isM4a } = await downloadAudio(v.url);
-      const fileName = `${v.title}.m4a`.replace(/[\\/:*?"<>|]/g, '');
-      await ctx.sock.sendMessage(
-        ctx.jid,
-        isM4a ? { audio: buffer, mimetype: 'audio/mp4' } : { document: buffer, mimetype: 'audio/webm', fileName },
-        { quoted: ctx.msg },
-      );
-    });
-  },
+  async execute(sock, message, args) {
+    const jid = message.key.remoteJid;
+    const query = args.join(" ").trim();
+
+    if (!query) {
+      return sock.sendMessage(jid, {
+        text: "🎵 Usage: !play <direct-audio-URL>\n— HaSSaN BrOvHi"
+      }, { quoted: message });
+    }
+
+    try {
+      const url = new URL(query);
+
+      if (!["http:", "https:"].includes(url.protocol)) {
+        throw new Error("Invalid URL");
+      }
+
+      await sock.sendMessage(jid, {
+        audio: { url: url.toString() },
+        mimetype: "audio/mpeg",
+        ptt: false,
+        caption: "🎶 Downloaded by HaSSaN BrOvHi"
+      }, { quoted: message });
+    } catch {
+      await sock.sendMessage(jid, {
+        text: "❌ Please provide a valid direct audio URL.\n— HaSSaN BrOvHi"
+      }, { quoted: message });
+    }
+  }
 };
