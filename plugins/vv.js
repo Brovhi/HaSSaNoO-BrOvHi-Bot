@@ -1,4 +1,4 @@
-import { downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
 export default {
     name: 'vv',
@@ -9,33 +9,8 @@ export default {
 
     async run({ sock, msg, jid, quoted, reply }) {
         try {
-            let target = null;
-            let isQuotedVV = false;
-
-            // Check if current message is an image
-            const inner = normalizeMessageContent(msg?.message);
-            if (inner?.imageMessage) {
-                target = { key: msg.key, message: inner };
-            }
-            // Check if quoted message is an image
-            else if (quoted?.message) {
-                const qMsg = normalizeMessageContent(quoted.message);
-                
-                // Check if the quoted message is a View Once message
-                if (quoted.message.viewOnceMessage || quoted.message.viewOnceMessageV2) {
-                    isQuotedVV = true;
-                }
-
-                if (qMsg?.imageMessage) {
-                    target = {
-                        key: { remoteJid: jid, id: quoted.id, participant: quoted.participant },
-                        message: qMsg,
-                    };
-                }
-            }
-
-            // If they are trying to steal a View Once image, roast them
-            if (isQuotedVV) {
+            // 1. INSTANT ROAST: Check if they are trying to steal a View Once message
+            if (quoted?.message && (quoted.message.viewOnceMessage || quoted.message.viewOnceMessageV2)) {
                 return await reply(
                     '🛑 *Nice try.*\n\n' +
                     'WhatsApp blocks View Once media from being downloaded on Web bots. ' +
@@ -43,24 +18,63 @@ export default {
                 );
             }
 
-            if (!target) {
-                return await reply('❌ Reply to an image with *.vv*');
+            let target = null;
+            const content = msg?.message;
+            const inner = content?.ephemeralMessage?.message || content;
+
+            // 2. If they sent an image directly (with .vv as caption)
+            if (inner?.imageMessage) {
+                target = { key: msg.key, message: inner };
+            }
+            // 3. If they are replying to a normal image (Exact same logic as sticker)
+            else if (quoted?.message) {
+                let qMsg = quoted.message;
+                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
+                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
+                if (qMsg.viewOnceMessageV2) qMsg = qMsg.viewOnceMessageV2.message;
+
+                if (qMsg?.imageMessage) {
+                    target = {
+                        key: {
+                            remoteJid: jid,
+                            id: quoted.id,
+                            participant: quoted.participant,
+                        },
+                        message: qMsg,
+                    };
+                }
             }
 
-            // Download the normal image
+            if (!target) {
+                return await reply('❌ Reply to a *normal image* with *.vv*');
+            }
+
+            // 4. Download the normal image
             let buffer;
             try {
-                buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: console });
+                buffer = await downloadMediaMessage(
+                    target,
+                    'buffer',
+                    {},
+                    { logger: console }
+                );
             } catch (dlErr) {
-                return await reply('❌ Could not download this image.');
+                console.error('[vv] download failed:', dlErr.message);
+                return await reply('❌ Could not download this image. It might have expired.');
             }
 
-            if (!buffer || !buffer.length) throw new Error('Empty buffer');
+            if (!buffer || !buffer.length) {
+                throw new Error('Empty buffer');
+            }
 
-            // Send as View Once
+            // 5. Send it back as a View Once image
             await sock.sendMessage(
                 jid,
-                { image: buffer, viewOnce: true, caption: '👁️ View Once' },
+                {
+                    image: buffer,
+                    viewOnce: true,
+                    caption: '👁️ View Once',
+                },
                 { quoted: msg }
             );
 
