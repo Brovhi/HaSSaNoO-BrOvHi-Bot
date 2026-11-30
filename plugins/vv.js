@@ -3,73 +3,63 @@ import { downloadMediaMessage } from '@whiskeysockets/baileys';
 export default {
     name: 'vv',
     category: 'Tools',
-    description: 'Send image as view once',
+    description: 'Send image as View Once',
     aliases: ['viewonce', 'once'],
     usage: '.vv (reply to an image)',
 
-    async run({ m, sock, reply }) {
+    async run({ sock, msg, jid, quoted, reply }) {
         try {
-            // 🔍 Check for image (direct or quoted)
-            const isDirect = m.type === 'imageMessage';
-            const isQuoted = m.quoted && (
-                m.quoted.type === 'imageMessage' ||
-                m.quoted.mtype === 'imageMessage' ||
-                m.quoted.message?.imageMessage ||
-                m.quoted.imageMessage
+            let target = null;
+
+            const content = msg?.message;
+            const inner = content?.ephemeralMessage?.message || content;
+
+            if (inner?.imageMessage) {
+                target = { key: msg.key, message: inner };
+            } else if (quoted?.message) {
+                let qMsg = quoted.message;
+                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
+                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
+
+                if (qMsg?.imageMessage) {
+                    target = {
+                        key: {
+                            remoteJid: jid,
+                            id: quoted.id,
+                            participant: quoted.participant,
+                        },
+                        message: qMsg,
+                    };
+                }
+            }
+
+            if (!target) {
+                return await reply('❌ Reply to an image with *.vv*');
+            }
+
+            const buffer = await downloadMediaMessage(
+                target,
+                'buffer',
+                {},
+                { logger: console }
             );
 
-            if (!isDirect && !isQuoted) {
-                return await reply(
-                    '❌ *Reply to an image* with *.vv* to send it as View Once.\n\n*Example:* Send image → reply `.vv`'
-                );
+            if (!buffer || !buffer.length) {
+                throw new Error('Download failed');
             }
 
-            try { if (m.react) await m.react('⏳'); } catch(e) {}
-
-            // 📥 Download image
-            let buffer;
-
-            // Try framework's download method first
-            const target = isQuoted ? m.quoted : m;
-            if (typeof target.download === 'function') {
-                buffer = await target.download();
-            }
-            // Fallback to Baileys native
-            else {
-                const key = target.key || m.key;
-                const message =
-                    target.message ||
-                    (target.imageMessage ? { imageMessage: target.imageMessage } : null) ||
-                    m.message;
-
-                buffer = await downloadMediaMessage(
-                    { key, message },
-                    'buffer',
-                    {},
-                    { logger: console }
-                );
-            }
-
-            if (!buffer || buffer.length === 0) {
-                throw new Error('Could not download image.');
-            }
-
-            // 📤 Send as View Once
             await sock.sendMessage(
-                m.chat || m.from,
+                jid,
                 {
                     image: buffer,
                     viewOnce: true,
                     caption: '👁️ View Once',
                 },
-                { quoted: m }
+                { quoted: msg }
             );
 
-            try { if (m.react) await m.react('✅'); } catch(e) {}
-
         } catch (err) {
-            console.error('VV Plugin Error:', err);
-            try { if (m.react) await m.react('❌'); } catch(e) {}
+            console.error('VV error:', err);
             await reply(`❌ *Error:* ${err.message}`);
         }
     }
