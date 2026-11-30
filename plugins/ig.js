@@ -1,5 +1,3 @@
-import { instagram } from '@jerrycoder/instagram-api';
-
 export default {
     name: 'ig',
     category: 'Downloader',
@@ -11,7 +9,7 @@ export default {
         try {
             const url = args[0]?.trim();
 
-            if (!url || !/instagram\.com\/(reel|p|tv)\//i.test(url)) {
+            if (!url || !/instagram\.com/i.test(url)) {
                 return await reply(
                     '📸 *Instagram Downloader*\n\n' +
                     '*Usage:* `.ig <instagram_url>`\n' +
@@ -21,24 +19,30 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // The API returns a data object with the media URL
-            const result = await instagram(url);
+            // Direct API call — no npm packages needed
+            const apiUrl = `https://api.siputzx.my.id/api/d/ig?url=${encodeURIComponent(url)}`;
+            const res = await fetch(apiUrl);
+            const json = await res.json();
 
-            if (!result || !result.status || !result.data?.url) {
-                throw new Error(result.message || 'No media found. The post might be private.');
+            if (!json.status || !json.data || json.data.length === 0) {
+                throw new Error('Could not fetch media. The post might be private or the API is down.');
             }
 
-            const mediaUrl = result.data.url;
-            const mediaType = result.data.type; // 'video' or 'image'
+            const mediaItems = json.data;
+            const firstItem = mediaItems[0];
+            const mediaUrl = firstItem.url;
+            
+            // Check if it's a video based on the URL extension
+            const isVideo = mediaUrl.includes('.mp4') || !mediaUrl.includes('.jpg');
 
-            // Download the direct URL
+            // Download the media directly into memory
             const mediaRes = await fetch(mediaUrl);
             if (!mediaRes.ok) throw new Error('Failed to download media file.');
 
             const buffer = Buffer.from(await mediaRes.arrayBuffer());
 
             // Send based on type
-            if (mediaType === 'video') {
+            if (isVideo) {
                 await sock.sendMessage(
                     jid,
                     {
