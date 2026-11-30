@@ -1,85 +1,26 @@
-import axios from 'axios';
-
 export default {
-    name: 'tiktok',
-    category: 'Downloader',
-    description: 'Download TikTok video without watermark',
-    aliases: ['tt', 'tiktokdl'],
-    usage: '.tt <tiktok link>',
+    name: 'tt',
+    category: 'General',
+    description: 'Download TikTok video',
     
-    async run({ m, message, msg, sock, client, conn, reply, text, args, jid, from, chat }) {
+    async run({ m, msg, reply, text }) {
         try {
-            const msgObj = m || message || msg;
-            const clientObj = sock || client || conn;
-            let url = null;
-
-            // Link Extraction
-            if (args && args.length > 0) {
-                url = args.find(a => a.includes('http'));
-            }
-            if (!url && msgObj) {
-                const raw = msgObj.body || msgObj.text || msgObj.message?.conversation || msgObj.message?.extendedTextMessage?.text || '';
-                const match = raw.match(/(https?:\/\/[^\s]+)/g);
-                if (match) url = match[0];
+            let link = text ? text.match(/(https?:\/\/[^\s]+)/g) : null;
+            if (!link || !link[0].includes('tiktok')) {
+                return await reply('⚠️ Please provide a TikTok link.');
             }
 
-            if (!url || !url.includes('tiktok.com')) {
-                return await reply(`╭━━━━━•❥•━━━━━╮\n   🎵 *TIKTOK DL* 🎵\n╰━━━━━•❥•━━━━━╯\n\n*Example :*\n.tt <tiktok link>\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
-            }
+            const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(link[0])}`);
+            const json = await res.json();
 
-            await reply('_⏳ Downloading TikTok video..._');
+            if (json.code !== 0) throw new Error('Video not found');
 
-            let videoUrl = null;
-            let title = 'TikTok Video';
-            let author = 'Unknown';
+            const videoRes = await fetch(json.data.play);
+            const buffer = Buffer.from(await videoRes.arrayBuffer());
 
-            // 🟢 Try Fast API
-            try {
-                const res = await fetch(`https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`);
-                const json = await res.json();
-                if (json.status && json.data) {
-                    videoUrl = json.data.video || json.data.url;
-                    title = json.data.title || title;
-                }
-            } catch (e) { console.log('API 1 failed'); }
-
-            // 🟢 Try TikWM (Fallback)
-            if (!videoUrl) {
-                try {
-                    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`);
-                    const json = await res.json();
-                    if (json.code === 0 && json.data) {
-                        videoUrl = json.data.play || json.data.hdplay;
-                        title = json.data.title || title;
-                        author = json.data.author?.nickname || author;
-                    }
-                } catch (e) { console.log('API 2 failed'); }
-            }
-
-            if (!videoUrl) throw new Error('Video private hai ya server down hai.');
-
-            // 📥 Video ko Buffer mein download karein (Framework Error Fix)
-            const videoResponse = await axios.get(videoUrl, { responseType: 'arraybuffer' });
-            const videoBuffer = Buffer.from(videoResponse.data);
-
-            const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n\n*Downloaded by 👑 HaSSaN BrOvHi 👑* 🖤`;
-
-            const chatId = jid || from || chat || msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
-
-            // Buffer send karein
-            if (chatId && clientObj) {
-                await clientObj.sendMessage(chatId, { 
-                    video: videoBuffer, 
-                    caption: caption,
-                    mimetype: 'video/mp4'
-                }, { quoted: msgObj });
-            } else {
-                await reply({ video: videoBuffer, caption: caption, mimetype: 'video/mp4' });
-            }
-
+            await reply({ video: buffer, caption: 'Downloaded by HaSSaN BrOvHi 👑' });
         } catch (err) {
-            console.error('TikTok Error:', err);
-            await reply(`❌ *Error:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+            await reply(`❌ Error: ${err.message}`);
         }
     }
 };
