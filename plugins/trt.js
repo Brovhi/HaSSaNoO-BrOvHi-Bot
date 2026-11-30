@@ -25,16 +25,25 @@ export default {
 
             await reply('⏳ Translating to English...');
 
-            // MyMemory API (100% Free, No keys, No HTML errors)
-            const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(textToTranslate)}&langpair=auto|en`;
-            const res = await fetch(url);
+            // Google Translate API with Browser User-Agent (Fixes the HTML error)
+            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(textToTranslate)}`;
+            
+            const res = await fetch(url, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36'
+                }
+            });
+
             const json = await res.json();
 
-            if (!json.responseData || !json.responseData.translatedText) {
+            // Extract the translated text from Google's array response
+            const translatedText = json[0].map(item => item[0]).join('');
+
+            if (!translatedText) {
                 throw new Error('Translation failed. Service might be busy.');
             }
 
-            await reply(`🌐 *Translated to English:*\n\n${json.responseData.translatedText}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
+            await reply(`🌐 *Translated to English:*\n\n${translatedText}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
 
         } catch (err) {
             console.error('Translate error:', err);
