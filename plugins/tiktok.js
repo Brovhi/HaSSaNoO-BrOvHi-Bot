@@ -3,33 +3,40 @@ export default {
     category: 'General',
     description: 'Download TikTok video',
     
-    async run({ m, msg, reply, args }) {
+    async run({ m, message, msg, reply, args, text }) {
         try {
-            // 🛡️ args (command ke baad ke words) se link dhoondein
-            let link = null;
+            const msgObj = m || message || msg;
+            let url = null;
+
+            // 🛡️ 1. Check args (Array)
             if (args && Array.isArray(args)) {
-                link = args.find(a => a.includes('http'));
-            }
-            
-            // Agar args mein na mile toh message text se dhoondein
-            if (!link && m && m.body) {
-                const match = m.body.match(/(https?:\/\/[^\s]+)/g);
-                if (match) link = match[0];
+                url = args.find(a => typeof a === 'string' && a.includes('http'));
             }
 
-            if (!link || !link.includes('tiktok')) {
+            // 🛡️ 2. Check text (String check taake match crash na kare)
+            if (!url) {
+                let rawText = "";
+                if (typeof text === 'string') rawText = text;
+                else if (msgObj?.message?.conversation) rawText = msgObj.message.conversation;
+                else if (msgObj?.message?.extendedTextMessage?.text) rawText = msgObj.message.extendedTextMessage.text;
+                
+                if (typeof rawText === 'string' && rawText.length > 0) {
+                    const match = rawText.match(/(https?:\/\/[^\s]+)/g);
+                    if (match) url = match[0];
+                }
+            }
+
+            if (!url || !url.includes('tiktok')) {
                 return await reply('⚠️ Please provide a TikTok link. Example: .tt <link>');
             }
 
             await reply('⏳ Downloading...');
 
-            // API Request
-            const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(link)}`);
+            const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}`);
             const json = await res.json();
 
             if (json.code !== 0) throw new Error('Video not found or private.');
 
-            // Buffer Download
             const videoRes = await fetch(json.data.play);
             const buffer = Buffer.from(await videoRes.arrayBuffer());
 
