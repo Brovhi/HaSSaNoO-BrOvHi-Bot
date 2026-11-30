@@ -10,20 +10,17 @@ export default {
             // 🛡️ BULLETPROOF URL EXTRACTION
             let url = null;
             
-            // 1. Check if link is in 'args' (Jo command ke baad type kiya)
             if (args && args.length > 0) {
                 const foundArg = args.find(a => a.includes('http'));
                 if (foundArg) url = foundArg;
             }
 
-            // 2. Check if link is in raw text (m.body ya text)
             if (!url) {
                 const rawText = m?.body || m?.text || m?.message?.conversation || m?.message?.extendedTextMessage?.text || text || '';
                 const match = rawText.match(/(https?:\/\/[^\s]+)/g);
                 if (match) url = match[0];
             }
 
-            // 3. Check agar reply kiya gaya hai
             if (!url && m?.quoted) {
                 const quotedText = m.quoted.text || m.quoted.body || m.quoted.message?.conversation || '';
                 const qMatch = quotedText.match(/(https?:\/\/[^\s]+)/g);
@@ -35,28 +32,50 @@ export default {
                 return await reply(`╭━━━━━•❥•━━━━━╮\n   🎵 *TIKTOK DL* 🎵\n╰━━━━━•❥•━━━━━╯\n\n*Example :*\n.tt <tiktok link>\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
             }
 
-            await reply('_⏳ Downloading TikTok video..._');
-
-            // TikWM API
-            const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
-            const res = await fetch(apiUrl);
-            const json = await res.json();
-
-            if (json.code !== 0 || !json.data) {
-                throw new Error('Link might be invalid or video is private.');
+            // 🛡️ FIX: Safe Chat ID extraction (JidDecode error fix)
+            const chatId = m?.chat || m?.from || (m?.key && m.key.remoteJid);
+            if (!chatId) {
+                return await reply(`❌ *Error:* Could not find Chat ID. Please send the command in a chat.`);
             }
 
-            const videoUrl = json.data.play || json.data.hdplay || json.data.wmplay;
-            const title = json.data.title || 'TikTok Video';
-            const author = json.data.author?.nickname || 'Unknown';
-            const music = json.data.music_info?.title || 'Original Audio';
+            await reply('_⏳ Downloading TikTok video..._');
+
+            let videoUrl = null;
+            let title = 'TikTok Video';
+            let author = 'Unknown';
+            let music = 'Original Audio';
+
+            // 🟢 API 1: TikWM (HD)
+            try {
+                const res1 = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`);
+                const json1 = await res1.json();
+                if (json1.code === 0 && json1.data) {
+                    videoUrl = json1.data.play || json1.data.hdplay || json1.data.wmplay;
+                    title = json1.data.title || title;
+                    author = json1.data.author?.nickname || author;
+                    music = json1.data.music_info?.title || music;
+                }
+            } catch (e) { console.log('TikWM failed, trying next API...'); }
+
+            // 🟢 API 2: Siputzx (Fallback for speed)
+            if (!videoUrl) {
+                try {
+                    const res2 = await fetch(`https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`);
+                    const json2 = await res2.json();
+                    if (json2.status && json2.data) {
+                        videoUrl = json2.data.video || json2.data.url;
+                        title = json2.data.title || title;
+                    }
+                } catch (e) { console.log('API 2 failed'); }
+            }
+
+            if (!videoUrl) {
+                throw new Error('All download servers are busy. Try again in a minute.');
+            }
 
             const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n🎧 *Music:* ${music}\n\n*Downloaded by 👑 HaSSaN BrOvHi 👑* 🖤`;
 
-            // Chat ID nikalne ka safe tareeqa
-            const chatId = m?.chat || m?.from || m?.key?.remoteJid || m?.jid;
-
-            // 🛡️ MEMORY SAFE: Direct URL se video send karein
+            // 🛡️ SEND VIDEO (Memory Safe & Fast)
             await sock.sendMessage(chatId, { 
                 video: { url: videoUrl }, 
                 caption: caption,
