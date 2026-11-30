@@ -10,7 +10,6 @@ export default {
     async run({ sock, msg, jid, quoted, reply }) {
         try {
             let target = null;
-            let isViewOnceStub = false;
 
             const content = msg?.message;
             const inner = content?.ephemeralMessage?.message || content;
@@ -22,15 +21,13 @@ export default {
             // 2. If they are replying to an image
             else if (quoted?.message) {
                 let qMsg = quoted.message;
+                
+                // Unwrap any nested messages
                 if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
                 if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
                 if (qMsg.viewOnceMessageV2) qMsg = qMsg.viewOnceMessageV2.message;
 
                 if (qMsg?.imageMessage) {
-                    // 🚨 DETECT VIEW ONCE STUB: If URL is missing, it's a View Once image
-                    if (!qMsg.imageMessage.url && !qMsg.imageMessage.directPath) {
-                        isViewOnceStub = true;
-                    }
                     target = {
                         key: {
                             remoteJid: jid,
@@ -43,11 +40,15 @@ export default {
             }
 
             if (!target) {
-                return await reply('❌ Reply to a *normal image* with *.vv*');
+                return await reply('❌ Reply to an image with *.vv*');
             }
 
-            // 🛑 ROAST HIM 🛑
-            if (isViewOnceStub) {
+            // Try to download the image
+            let buffer;
+            try {
+                buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: console });
+            } catch (dlErr) {
+                // 🛑 IF DOWNLOAD FAILS, IT'S A VIEW ONCE IMAGE. ROAST HIM! 🛑
                 return await reply(
                     '🛑 *Nice try.*\n\n' +
                     'WhatsApp blocks View Once media from being downloaded on Web bots. ' +
@@ -55,21 +56,9 @@ export default {
                 );
             }
 
-            // Download normal image
-            let buffer;
-            try {
-                buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: console });
-            } catch (dlErr) {
-                // If it still fails, roast him again just in case
-                if (dlErr.message.includes('URL') || dlErr.message.includes('directPath') || dlErr.message.includes('media key')) {
-                     return await reply('🛑 *Nice try.*\n\nWhatsApp blocks View Once media from Web bots. 😂👑');
-                }
-                return await reply('❌ Could not download this image. The network might be slow.');
-            }
-
             if (!buffer || !buffer.length) throw new Error('Empty buffer');
 
-            // Send it back as View Once
+            // If download succeeds (it's a normal image), send it back as View Once
             await sock.sendMessage(
                 jid,
                 {
