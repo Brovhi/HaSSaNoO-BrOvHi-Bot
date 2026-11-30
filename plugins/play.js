@@ -1,67 +1,51 @@
-import { youtube } from '@xazepysk/scrapers/Search';
+import YouTube from 'youtube-sr';
 import ytdl from '@distube/ytdl-core';
 
 export default {
     name: 'play',
     category: 'Downloader',
     description: 'Search and download YouTube audio',
-    aliases: ['song', 'music', 'yta'],
-    usage: '.play <song name>',
+    aliases: ['yta', 'song', 'music'],
+    usage: '.play <song name or YouTube URL>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const query = args.join(' ').trim();
-
             if (!query) {
-                return await reply(
-                    '🎵 *YouTube Audio Play*\n\n' +
-                    '*Usage:* `.play <song name>`\n' +
-                    '*Example:* `.play shape of you`'
-                );
+                return await reply('🎵 *YouTube Audio Play*\n\n*Usage:* `.play <song name or URL>`');
             }
 
-            await reply(`🔍 Searching YouTube for *${query}*...`);
+            await reply('🔍 Searching YouTube...');
+            let videoUrl = query;
+            let title = 'Audio';
 
-            // 1. Search YouTube to get the video ID and info
-            const results = await youtube(query);
-
-            if (!results || results.length === 0) {
-                throw new Error('No results found.');
+            // If it's not a direct YouTube URL, search for it
+            if (!ytdl.validateURL(query)) {
+                const results = await YouTube.search(query, { limit: 1 });
+                if (!results || results.length === 0) throw new Error('Song not found.');
+                videoUrl = `https://www.youtube.com/watch?v=${results[0].id}`;
+                title = results[0].title;
+            } else {
+                const info = await ytdl.getBasicInfo(videoUrl);
+                title = info.videoDetails.title;
             }
 
-            const video = results[0];
-            const videoUrl = video.url || `https://www.youtube.com/watch?v=${video.videoId}`;
+            await reply(`🎧 Downloading audio for: *${title}*...`);
 
-            await reply(`🎧 Downloading audio from *${video.title}*...`);
-
-            // 2. Download audio stream using the maintained ytdl-core fork
-            const audioStream = ytdl(videoUrl, {
-                filter: 'audioonly',
-                quality: 'highestaudio',
-            });
-
-            // Convert stream to buffer
+            const stream = ytdl(videoUrl, { filter: 'audioonly', quality: 'highestaudio' });
             const chunks = [];
-            for await (const chunk of audioStream) {
+            for await (const chunk of stream) {
                 chunks.push(chunk);
             }
             const buffer = Buffer.concat(chunks);
 
-            if (!buffer || buffer.length === 0) {
-                throw new Error('Downloaded audio is empty.');
-            }
-
-            // 3. Send as an audio message
-            await sock.sendMessage(
-                jid,
-                {
-                    audio: buffer,
-                    mimetype: 'audio/mp4',
-                    fileName: `${video.title}.mp3`,
-                    caption: `🎵 *${video.title}*\n\n> Powered by 👑 HaSSaN BrOvHi 👑`,
-                },
-                { quoted: msg }
-            );
+            // Send as audio (ptt: false for a normal playable audio file)
+            await sock.sendMessage(jid, {
+                audio: buffer,
+                mimetype: 'audio/mpeg',
+                ptt: false,
+                fileName: `${title}.mp3`
+            }, { quoted: msg });
 
         } catch (err) {
             console.error('Play error:', err);
