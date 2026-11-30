@@ -1,4 +1,4 @@
-import { postfetch, download } from '@postfetch/core';
+import { igdl } from 'ultra-igdl'; // Correct import for ultra-igdl
 
 export default {
     name: 'ig',
@@ -21,20 +21,18 @@ export default {
 
             await reply('⏳ Fetching Instagram media...');
 
-            // 1. Resolve the URL to media items
-            const result = await postfetch(url);
+            const result = await igdl(url);
 
-            if (!result.items?.length) {
-                throw new Error('No media found. The post may be private or unavailable.');
+            if (!result || result.code !== 200 || !result.media?.length) {
+                throw new Error(result.message || 'No media found. The post may be private or unavailable.');
             }
 
-            // 2. Download and send the first item (video or image)
-            const [item] = result.items;
-            const response = await download(item);
+            // Download and send the first media item
+            const [item] = result.media;
+            const response = await fetch(item.url);
             const buffer = Buffer.from(await response.arrayBuffer());
 
-            // 3. Send based on media type
-            if (item.kind === 'video') {
+            if (item.type === 'video') {
                 await sock.sendMessage(
                     jid,
                     {
@@ -44,7 +42,7 @@ export default {
                     },
                     { quoted: msg }
                 );
-            } else if (item.kind === 'image') {
+            } else if (item.type === 'image') {
                 await sock.sendMessage(
                     jid,
                     {
@@ -54,12 +52,12 @@ export default {
                     { quoted: msg }
                 );
             } else {
-                throw new Error(`Unsupported media type: ${item.kind}`);
+                throw new Error(`Unsupported media type: ${item.type}`);
             }
 
-            // Optional: If it's a carousel, notify about additional items
-            if (result.items.length > 1) {
-                await reply(`ℹ️ This post has ${result.items.length} items. Sent the first one.`);
+            // Notify if it's a carousel with more items
+            if (result.media.length > 1) {
+                await reply(`ℹ️ This post has ${result.media.length} items. Sent the first one.`);
             }
 
         } catch (err) {
