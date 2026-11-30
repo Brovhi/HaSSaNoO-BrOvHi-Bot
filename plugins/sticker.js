@@ -1,92 +1,66 @@
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
-const { Sticker, StickerTypes } = require('wa-sticker-formatter');
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { Sticker, StickerTypes } from 'wa-sticker-formatter';
 
-const PACK_NAME = 'MyBot';
-const AUTHOR = 'Bot';
+export default {
+    name: 'sticker',
+    category: 'Tools',
+    description: 'Convert image to sticker',
+    aliases: ['s', 'stiker', 'stick'],
+    usage: '.sticker (reply to an image)',
 
-// Unwrap WhatsApp's nested message wrappers
-function unwrap(m) {
-  if (!m) return m;
-  if (m.ephemeralMessage) return unwrap(m.ephemeralMessage.message);
-  if (m.viewOnceMessage) return unwrap(m.viewOnceMessage.message);
-  if (m.viewOnceMessageV2) return unwrap(m.viewOnceMessageV2.message);
-  if (m.documentWithCaptionMessage) return unwrap(m.documentWithCaptionMessage.message);
-  return m;
-}
+    async run({ m, sock, reply }) {
+        try {
+            // 🔍 Detect image — direct or quoted
+            const isImage = m.type === 'imageMessage';
+            const isQuotedImage = m.quoted && (m.quoted.type === 'imageMessage' || m.quoted.mtype === 'imageMessage');
 
-// Get image (direct or quoted)
-function getImageMessage(msg) {
-  const m = msg.message;
-  if (!m) return null;
-  if (m.imageMessage) return msg;
+            if (!isImage && !isQuotedImage) {
+                return await reply(
+                    '❌ *Reply to an image* with *.sticker* to convert it.\n\n*Example:* Send image → reply `.sticker`'
+                );
+            }
 
-  const quotedRaw = m.extendedTextMessage?.contextInfo?.quotedMessage;
-  if (quotedRaw) {
-    const quoted = unwrap(quotedRaw);
-    if (quoted.imageMessage) return { ...msg, message: quoted };
-  }
-  return null;
-}
+            try { if (m.react) await m.react('⏳'); } catch(e) {}
 
-// Extract command from text/caption
-function getCommand(msg) {
-  const m = msg.message;
-  const text =
-    m?.conversation ||
-    m?.extendedTextMessage?.text ||
-    m?.imageMessage?.caption ||
-    m?.videoMessage?.caption ||
-    '';
-  return text.trim().toLowerCase().split(/\s+/)[0]?.replace(/^[!/#.]/, '') || '';
-}
+            // 📥 Download the image
+            const targetMsg = isQuotedImage ? m.quoted : m;
+            const mediaMsg = targetMsg.message || targetMsg;
 
-module.exports = {
-  name: 'sticker',
-  commands: ['sticker', 's', 'stiker'],
+            const buffer = await downloadMediaMessage(
+                { ...targetMsg, message: mediaMsg.message || mediaMsg },
+                'buffer',
+                {},
+                { logger: console }
+            );
 
-  async run(sock, msg) {
-    const from = msg.key.remoteJid;
-    const cmd = getCommand(msg);
+            // Or fallback if the above structure doesn't match
+            const finalBuffer = buffer || await downloadMediaMessage(targetMsg, 'buffer', {}, { logger: console });
 
-    if (!['sticker', 's', 'stiker'].includes(cmd)) return;
+            if (!finalBuffer || finalBuffer.length === 0) {
+                throw new Error('Could not download image.');
+            }
 
-    try {
-      const imageMsg = getImageMessage(msg);
+            // 🎨 Convert to sticker
+            const sticker = await new Sticker(finalBuffer)
+                .setPack('HaSSaN BrOvHi MD')
+                .setAuthor('👑 HaSSaN BrOvHi 👑')
+                .setType(StickerTypes.FULL)
+                .setQuality(80)
+                .toBuffer();
 
-      if (!imageMsg) {
-        return sock.sendMessage(
-          from,
-          { text: '❌ Reply to an image with *!sticker*' },
-          { quoted: msg }
-        );
-      }
+            // 📤 Send sticker
+            await sock.sendMessage(
+                m.chat || m.from,
+                { sticker },
+                { quoted: m }
+            );
 
-      const buffer = await downloadMediaMessage(
-        imageMsg,
-        'buffer',
-        {},
-        { logger: console }
-      );
+            try { if (m.react) await m.react('✅'); } catch(e) {}
 
-      if (!buffer || buffer.length === 0) {
-        throw new Error('Could not download image.');
-      }
-
-      const sticker = await new Sticker(buffer)
-        .setPack(PACK_NAME)
-        .setAuthor(AUTHOR)
-        .setType(StickerTypes.FULL)
-        .setQuality(80)
-        .toBuffer();
-
-      await sock.sendMessage(from, { sticker }, { quoted: msg });
-    } catch (err) {
-      console.error('[sticker]', err);
-      await sock.sendMessage(
-        from,
-        { text: `⚠️ Failed: ${err.message}` },
-        { quoted: msg }
-      );
+        } catch (err) {
+            console.error('Sticker Plugin Error:', err);
+            try { if (m.react) await m.react('❌'); } catch(e) {}
+            await reply(`❌ *Error:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+        }
     }
-  },
 };
