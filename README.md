@@ -3,8 +3,10 @@
 <img src="https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg" alt="HaSSaN BrOvHi MD" width="420">
 
 # 🤖 HaSSaN BrOvHi MD
+A powerful, fast, and modular WhatsApp bot built by HASSAN BROVHI using "HaSSaNoO-BrOvHi-Bot".
+⚡ No limits. No excuses. Just pure BROVHI attitude.
+👑 Built different. Coded to dominate.
 
-A fast, modular WhatsApp bot built on [`@whiskeysockets/baileys`](https://github.com/WhiskeySockets/Baileys) v7.
 Plugin-based, low-memory, and crash-resistant.
 
 </div>
