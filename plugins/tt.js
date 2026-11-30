@@ -1,3 +1,5 @@
+import axios from 'axios';
+
 export default {
     name: 'tiktok',
     category: 'Downloader',
@@ -20,10 +22,6 @@ export default {
                 const match = raw.match(/(https?:\/\/[^\s]+)/g);
                 if (match) url = match[0];
             }
-            if (!url && text) {
-                const match = text.match(/(https?:\/\/[^\s]+)/g);
-                if (match) url = match[0];
-            }
 
             if (!url || !url.includes('tiktok.com')) {
                 return await reply(`╭━━━━━•❥•━━━━━╮\n   🎵 *TIKTOK DL* 🎵\n╰━━━━━•❥•━━━━━╯\n\n*Example :*\n.tt <tiktok link>\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
@@ -34,9 +32,8 @@ export default {
             let videoUrl = null;
             let title = 'TikTok Video';
             let author = 'Unknown';
-            let music = 'Original Audio';
 
-            // 🟢 Try API 1 (Fast API)
+            // 🟢 Try Fast API
             try {
                 const res = await fetch(`https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`);
                 const json = await res.json();
@@ -46,7 +43,7 @@ export default {
                 }
             } catch (e) { console.log('API 1 failed'); }
 
-            // 🟢 Try API 2 (TikWM Fallback)
+            // 🟢 Try TikWM (Fallback)
             if (!videoUrl) {
                 try {
                     const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`);
@@ -55,27 +52,29 @@ export default {
                         videoUrl = json.data.play || json.data.hdplay;
                         title = json.data.title || title;
                         author = json.data.author?.nickname || author;
-                        music = json.data.music_info?.title || music;
                     }
                 } catch (e) { console.log('API 2 failed'); }
             }
 
             if (!videoUrl) throw new Error('Video private hai ya server down hai.');
 
-            const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n🎧 *Music:* ${music}\n\n*Downloaded by 👑 HaSSaN BrOvHi 👑* 🖤`;
+            // 📥 Video ko Buffer mein download karein (Framework Error Fix)
+            const videoResponse = await axios.get(videoUrl, { responseType: 'arraybuffer' });
+            const videoBuffer = Buffer.from(videoResponse.data);
 
-            // 🛡️ Smart Send (Chat ID Fix)
+            const caption = `🎵 *${title}*\n\n👤 *Author:* ${author}\n\n*Downloaded by 👑 HaSSaN BrOvHi 👑* 🖤`;
+
             const chatId = jid || from || chat || msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
 
+            // Buffer send karein
             if (chatId && clientObj) {
                 await clientObj.sendMessage(chatId, { 
-                    video: { url: videoUrl }, 
+                    video: videoBuffer, 
                     caption: caption,
                     mimetype: 'video/mp4'
                 }, { quoted: msgObj });
             } else {
-                // Agar chat ID na mile toh reply() se direct bhejein
-                await reply({ video: { url: videoUrl }, caption: caption, mimetype: 'video/mp4' });
+                await reply({ video: videoBuffer, caption: caption, mimetype: 'video/mp4' });
             }
 
         } catch (err) {
