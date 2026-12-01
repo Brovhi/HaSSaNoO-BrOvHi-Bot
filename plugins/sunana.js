@@ -7,7 +7,7 @@ const processing = new Set();
 
 const SETTINGS_KEY = 'global:sunana';
 const MAX_HISTORY = 12;
-const MODEL = process.env.OPENAI_MODEL || 'gpt-5.5';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 
 const isEnabled = () => db.getGroup(SETTINGS_KEY).enabled ?? true;
 
@@ -31,23 +31,32 @@ Never claim to be human.
 `;
 
 async function askSunana(history) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error('Missing OPENAI_API_KEY');
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) throw new Error('Missing GEMINI_API_KEY');
+
+  const contents = history.map(message => ({
+    role: message.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: message.content }],
+  }));
 
   const response = await fetch(
-    'https://api.openai.com/v1/responses',
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
-        model: MODEL,
-        instructions: SYSTEM_PROMPT,
-        input: history,
-        max_output_tokens: 350,
-        store: false,
+        systemInstruction: {
+          parts: [{ text: SYSTEM_PROMPT }],
+        },
+        contents,
+        generationConfig: {
+          maxOutputTokens: 350,
+          temperature: 0.8,
+        },
       }),
       signal: AbortSignal.timeout(30000),
     }
@@ -56,15 +65,15 @@ async function askSunana(history) {
   const data = await response.json();
 
   if (!response.ok) {
-    throw new Error(data.error?.message || 'API error');
+    throw new Error(
+      data.error?.message || 'Gemini API error'
+    );
   }
 
-  return (data.output || [])
-    .filter(x => x.type === 'message')
-    .flatMap(x => x.content || [])
-    .filter(x => x.type === 'output_text')
-    .map(x => x.text)
-    .join('\n').trim();
+  return (data.candidates?.[0]?.content?.parts || [])
+    .map(part => part.text || '')
+    .join('')
+    .trim();
 }
 
 export default {
