@@ -13,7 +13,8 @@ export default {
         try {
             const url = args[0]?.trim();
 
-            if (!url || !/instagram\.com\/(reel|p|tv)\//i.test(url)) {
+            // 👇 FIX: Ab yeh har qism ka Instagram link accept karega (reel, reels, p, tv, share)
+            if (!url || !url.includes('instagram.com')) {
                 return await reply(
                     '📸 *Instagram Downloader*\n\n' +
                     '*Usage:* `.ig <instagram_url>`\n' +
@@ -44,7 +45,7 @@ export default {
                 // If it's an array, take the first item
                 if (Array.isArray(source) && source.length > 0) {
                     mediaUrl = source[0]?.url || source[0]?.download_url || source[0];
-                    if (typeof mediaUrl === 'object') mediaUrl = null; // reset if not a string
+                    if (typeof mediaUrl === 'object') mediaUrl = null; 
                 } 
                 // If it's a direct string
                 else if (typeof source === 'string' && source.startsWith('http')) {
