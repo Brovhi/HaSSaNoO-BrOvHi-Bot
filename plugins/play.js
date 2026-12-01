@@ -6,15 +6,13 @@ export default {
     category: 'Downloader',
     description: 'Download YouTube audio',
     aliases: ['song', 'yta'],
+    usage: '.play <song name or link>',
     
-    async run({ m, message, msg, reply, sock, client, args, text }) {
+    // Yahan humne direct ctx se jid, sock, msg uthaya hai
+    async run({ sock, msg, jid, args, reply }) {
         try {
-            const msgObj = m || message || msg;
-            const clientObj = sock || client;
-            const chatId = msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
-
             let query = args && args.length > 0 ? args.join(' ') : '';
-            if (!query) return await reply('⚠️ Example: .play Noor Hyatt Brovhi song);
+            if (!query) return await reply('🎵 *YouTube Play*\n\n*Usage:* `.play brovhi song`\n*Example:* `.play https://youtu.be/...`');
 
             await reply(`⏳ Processing "${query}"...`);
 
@@ -39,28 +37,28 @@ export default {
 
             let audioUrl = null;
 
-            // 🟢 API 1: ABZTECH (Aapke purane bot ka API)
+            // 🟢 API 1: ABZTECH
             try {
-                const res1 = await axios.get(`https://api-abztech.zone.id/download/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                const res1 = await axios.get(`https://api-abztech.zone.id/download/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
                 if (res1.data?.status && res1.data?.download?.downloadUrl) {
                     audioUrl = res1.data.download.downloadUrl;
                 }
             } catch (e) { console.log('ABZTECH API Failed'); }
 
-            // 🟢 API 2: Siputzx (Backup)
+            // 🟢 API 2: Siputzx
             if (!audioUrl) {
                 try {
-                    const res2 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                    const res2 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
                     if (res2.data?.status && res2.data?.data?.url) {
                         audioUrl = res2.data.data.url;
                     }
                 } catch (e) { console.log('Siputzx API Failed'); }
             }
 
-            // 🟢 API 3: Nexoracle (Backup 2)
+            // 🟢 API 3: Nexoracle
             if (!audioUrl) {
                 try {
-                    const res3 = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                    const res3 = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
                     if (res3.data?.status && (res3.data?.result?.url || res3.data?.result?.dlink)) {
                         audioUrl = res3.data.result.url || res3.data.result.dlink;
                     }
@@ -68,7 +66,7 @@ export default {
             }
 
             if (!audioUrl) {
-                throw new Error('All download servers are currently blocked. Try another song.');
+                throw new Error('All download servers are busy. Please try another song.');
             }
 
             // 📥 Download Audio Buffer
@@ -83,13 +81,13 @@ export default {
             // 🎵 Send Audio
             const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Audio';
 
-            await clientObj.sendMessage(chatId, { 
+            // Aapke handler ke mutabiq jid use kar rahe hain
+            await sock.sendMessage(jid, { 
                 audio: buffer, 
                 mimetype: 'audio/mpeg', 
                 fileName: `${safeTitle}.mp3`,
-                ptt: false,
-                caption: `🎵 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
-            }, { quoted: msgObj });
+                ptt: false
+            }, { quoted: msg });
 
         } catch (err) {
             console.error('Play Error:', err.message);
