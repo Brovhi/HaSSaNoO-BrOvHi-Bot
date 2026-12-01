@@ -1,0 +1,29 @@
+export default {
+    name: 'hidetag',
+    category: 'Admin',
+    description: 'Tag all members silently without showing numbers',
+    aliases: ['ht', 'silenttag'],
+    usage: '.hidetag <message>',
+    group: true,
+    admin: true,
+
+    async run({ sock, msg, jid, args, isGroup, isAdmin, groupMetadata, reply }) {
+        try {
+            if (!isGroup) return await reply('❌ This command is only for groups.');
+            if (!isAdmin) return await reply('❌ Only group admins can use this.');
+
+            const text = args.join(' ') || '📢 Attention everyone!';
+            // Group ke sab members ki IDs nikaalein
+            const participants = groupMetadata.participants.map(p => p.id);
+
+            await sock.sendMessage(jid, { 
+                text: text, 
+                mentions: participants 
+            }, { quoted: msg });
+
+        } catch (err) {
+            console.error('Hidetag error:', err);
+            await reply(`❌ *Error:* ${err.message}`);
+        }
+    }
+};
