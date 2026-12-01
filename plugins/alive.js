@@ -1,12 +1,13 @@
 import { formatUptime } from '../lib/utils.js';
+import fs from 'fs';
+import path from 'path';
 
 export default {
   name: 'alive',
   category: 'General',
   description: 'Check if the bot is running',
 
-  // 👇 Maine yahan 'm' aur 'sock' add kiye hain taake media bhej sakein
-  async run({ m, sock, reply, config }) {
+  async run({ m, msg, sock, reply, config }) {
     const mem = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
 
     const caption = 
@@ -18,30 +19,35 @@ export default {
       `┃ 👑 Owner: ${config.ownerName}\n` +
       `╰━━━━━━━━━━━━━━━━━━━━╯`;
 
-    const imageUrl = 'https://i.ibb.co/s9RGhV4j/6a46ba9690b9.jpg'; // 👈 Aapki Menu Pic
-    const audioUrl = 'https://files.catbox.moe/bo5yvg.mp3'; // 👈 Alive Audio URL
+    // 👇 Yahan humne direct GitHub wali file ka rasta diya hai
+    const imagePath = path.join(process.cwd(), 'alive.jpg'); 
+    const audioUrl = 'https://files.catbox.moe/bo5yvg.mp3'; 
 
     try {
-      // 🖼️ 1. Pehle Picture ke sath Text bhejein
-      if (sock && m) {
-        await sock.sendMessage(m.chat, { 
-            image: { url: imageUrl }, 
-            caption: caption 
-        }, { quoted: m });
+      if (sock && msg) {
+        // Check karein ke picture mojood hai ya nahi
+        if (fs.existsSync(imagePath)) {
+            await sock.sendMessage(m.chat || m.from, { 
+                image: fs.readFileSync(imagePath), 
+                caption: caption 
+            }, { quoted: msg });
+        } else {
+            // Agar picture na mile toh sirf text bhej de
+            await sock.sendMessage(m.chat || m.from, { text: caption }, { quoted: msg });
+        }
 
-        // 🎙️ 2. Phir Voice Note bhejein
-        await sock.sendMessage(m.chat, { 
+        // Phir Voice Note bhejein
+        await sock.sendMessage(m.chat || m.from, { 
             audio: { url: audioUrl }, 
             mimetype: 'audio/mp4', 
-            ptt: false // Agar voice note (mic icon) chahiye toh isko true kar dein
-        }, { quoted: m });
+            ptt: false 
+        }, { quoted: msg });
       } else {
-        // Agar kisi wajah se sock/m available na hon toh sirf text bhej de
         await reply(caption);
       }
     } catch (err) {
       console.error('Alive Media Error:', err);
-      await reply(caption); // Agar media fail ho jaye toh text toh chala jaye
+      await reply(caption); 
     }
   },
 };
