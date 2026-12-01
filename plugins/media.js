@@ -101,3 +101,4 @@ export function getMediaTarget(ctx) {
 
 export const downloadMedia = (ctx, target) =>
   downloadMediaMessage(target.msg, 'buffer', {}, { logger, reuploadRequest: ctx.sock.updateMediaMessage });
+                                  
