@@ -9,6 +9,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   Browsers,
 } from '@whiskeysockets/baileys';
+import * as Baileys from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
@@ -33,6 +34,24 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 let sock = null;
 let starting = false;
+let failures = 0; // consecutive failed connects (used for back-off)
+
+/** Asks WhatsApp for the current Web version. Old/stale versions cause the 405 loop. */
+async function getWaVersion() {
+  for (const name of ['fetchLatestWaWebVersion', 'fetchLatestBaileysVersion']) {
+    try {
+      const r = await Baileys[name]?.();
+      if (r?.version && r.isLatest !== false) {
+        log(`🌐 WhatsApp Web version: ${r.version.join('.')} (${name})`);
+        return r.version;
+      }
+    } catch (e) {
+      console.error(`[version] ${name} failed:`, e?.message);
+    }
+  }
+  log('⚠️ Could not fetch the latest WhatsApp version, using the built-in one.');
+  return undefined;
+}
 
 /** Detach everything from an old socket so reconnects never leak listeners. */
 function destroySocket(s) {
@@ -49,7 +68,10 @@ async function start() {
     if (restoreSession(sessionDir, config.sessionId)) log('🔐 Session restored from SESSION_ID');
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
 
+    const version = await getWaVersion();
+
     sock = makeWASocket({
+      ...(version ? { version } : {}),
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -86,6 +108,7 @@ async function start() {
       }
 
       if (connection === 'open') {
+        failures = 0;
         log(`✅ ${config.botName} connected as ${current.user?.id}`);
         refreshBlocklist(current);
       }
@@ -111,8 +134,11 @@ async function start() {
           flushDb();
           process.exit(0);
         } else {
-          log('🔄 Reconnecting in 3 seconds…');
-          setTimeout(start, 3000);
+          // Normal drops: 3 s. Repeated failures (e.g. 405): wait longer so WhatsApp doesn't flag us.
+          failures++;
+          const delayMs = failures <= 2 ? 3000 : Math.min(60_000, 5000 * 2 ** (failures - 2));
+          log(`🔄 Reconnecting in ${Math.round(delayMs / 1000)} seconds… (attempt ${failures})`);
+          setTimeout(start, delayMs);
         }
       }
     });
@@ -154,3 +180,4 @@ async function start() {
 log(`🚀 Starting ${config.botName}…`);
 await loadPlugins();
 await start();
+    
