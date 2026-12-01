@@ -20,7 +20,7 @@ export default {
       `╰━━━━━━━━━━━━━━━━━━━━╯`;
 
     // 👇 Yahan humne direct GitHub wali file ka rasta diya hai
-    const imagePath = path.join(process.cwd(), 'alive.jpg'); 
+    const imagePath = path.join(process.cwd(), 'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i); 
     const audioUrl = 'https://files.catbox.moe/bo5yvg.mp3'; 
 
     try {
@@ -51,3 +51,7 @@ export default {
     }
   },
 };
+
+
+
+https://files.catbox.moe/bo5yvg.mp3
