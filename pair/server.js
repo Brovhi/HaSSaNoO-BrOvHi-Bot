@@ -1,3 +1,9 @@
+// ─────────────────────────────────────────────
+//  Session ID generator (pairing-code website)
+//  Run:  npm run pair   ->  open http://localhost:3000
+//  The user enters their number, gets an 8-character code, links it in
+//  WhatsApp, and receives the Session ID as a WhatsApp message to themselves.
+// ─────────────────────────────────────────────
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,20 +18,34 @@ import makeWASocket, {
   jidNormalizedUser,
   delay,
 } from '@whiskeysockets/baileys';
+import * as Baileys from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import { encodeSession } from '../lib/session.js';
 
 const PORT = process.env.PORT || 3000;
-const MAX_ACTIVE = 3;
-const SESSION_TTL = 3 * 60e3;
-const IP_COOLDOWN = 20e3;
+const MAX_ACTIVE = 3;          // concurrent pairing sessions (keeps RAM low)
+const SESSION_TTL = 3 * 60e3;  // a pairing attempt expires after 3 minutes
+const IP_COOLDOWN = 20e3;      // 1 request per IP every 20s
 
 const logger = pino({ level: 'silent' });
-const sessions = new Map();
+const sessions = new Map();    // id -> { state, dir, sock, timer, done }
 const lastByIp = new Map();
 
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+
+/** Current WhatsApp Web version. A stale version makes WhatsApp reject us with code 405. */
+async function getWaVersion() {
+  for (const name of ['fetchLatestWaWebVersion', 'fetchLatestBaileysVersion']) {
+    try {
+      const r = await Baileys[name]?.();
+      if (r?.version && r.isLatest !== false) return r.version;
+    } catch (e) {
+      console.error(`[pair] ${name} failed:`, e?.message);
+    }
+  }
+  return undefined;
+}
 
 function cleanup(id) {
   const s = sessions.get(id);
@@ -33,15 +53,17 @@ function cleanup(id) {
   s.done = true;
   clearTimeout(s.timer);
   try { s.sock?.ev.removeAllListeners(); } catch {}
-  try { s.sock?.end(undefined); } catch {}
+  try { s.sock?.end(undefined); } catch {}   // NOTE: never logout(): that would kill the session
   fs.rmSync(s.dir, { recursive: true, force: true });
-  setTimeout(() => sessions.delete(id), 60e3).unref();
+  setTimeout(() => sessions.delete(id), 60e3).unref(); // keep status visible for 1 min
 }
 
 async function connect(id, number, wantCode) {
   const s = sessions.get(id);
   const { state, saveCreds } = await useMultiFileAuthState(s.dir);
+  const version = await getWaVersion();
   const sock = makeWASocket({
+    ...(version ? { version } : {}),
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
     browser: Browsers.ubuntu('Chrome'),
@@ -57,7 +79,7 @@ async function connect(id, number, wantCode) {
     if (connection === 'open') {
       s.state = 'linked';
       try {
-        await delay(2500);
+        await delay(2500); // let creds finish saving
         const creds = fs.readFileSync(path.join(s.dir, 'creds.json'), 'utf8');
         const me = jidNormalizedUser(sock.user.id);
         await sock.sendMessage(me, { text: encodeSession(creds) });
@@ -78,6 +100,8 @@ async function connect(id, number, wantCode) {
 
     if (connection === 'close') {
       const code = new Boom(lastDisconnect?.error)?.output?.statusCode;
+      console.log(`[pair] connection closed (code ${code}) state=${s.state}`);
+      // After the user enters the code, WhatsApp forces one restart: reconnect with saved creds.
       if (code === DisconnectReason.restartRequired) {
         try { sock.ev.removeAllListeners(); } catch {}
         return connect(id, number, false).catch(() => { s.state = 'error'; cleanup(id); });
@@ -109,6 +133,7 @@ async function createPairing(number) {
   }
 }
 
+// ── Tiny HTTP layer (no Express needed) ──
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HaSSaN BrOvHi MD — Session ID</title>
@@ -190,3 +215,4 @@ http.createServer(async (req, res) => {
     json(res, 500, { error: 'Something went wrong. Try again.' });
   }
 }).listen(PORT, () => console.log(`🔑 Session generator running on port ${PORT}`));
+    
