@@ -1,7 +1,10 @@
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
-const { ytmp4 } = require('@kelvdra/scraper');
-import yts from 'yt-search';
+
+// Aapka pehle se installed package
+const { youtube } = require('btch-downloader'); 
+// Search ke liye yt-search
+const yts = require('yt-search'); 
 
 export default {
     name: 'ytv',
@@ -17,59 +20,56 @@ export default {
 
             await reply(`⏳ Processing "${query}"...`);
 
-            let ytUrl = null;
+            let targetUrl = query;
             let title = 'YouTube Video';
 
-            // 🛡️ 1. Check if Link or Name
-            if (query.includes('youtube.com') || query.includes('youtu.be')) {
-                ytUrl = query.split(' ').find(w => w.includes('http'));
-            } else {
+            // 🛡️ 1. Search karein agar link nahi hai
+            if (!query.includes('youtube.com') && !query.includes('youtu.be')) {
                 await reply(`🔍 Searching YouTube for "${query}"...`);
                 const search = await yts(query);
                 if (!search.videos || search.videos.length === 0) {
                     throw new Error('Video not found on YouTube.');
                 }
-                ytUrl = search.videos[0].url;
+                targetUrl = search.videos[0].url;
                 title = search.videos[0].title;
             }
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            // 🟢 2. Fetch Video Link via @kelvdra/scraper
-            // Aap yahan quality set kar sakte hain: '360', '480', '720', '1080'
-            const result = await ytmp4(ytUrl, '360'); 
+            // 🟢 2. btch-downloader use karein
+            const data = await youtube(targetUrl);
             
-            // Check if library successfully returned a link
-            if (!result || !result.status || !result.result || !result.result.url) {
-                throw new Error('Failed to extract video link from YouTube.');
+            // Response structure ko handle karein
+            let videoUrl = null;
+            if (Array.isArray(data) && data.length > 0) {
+                videoUrl = data[0].url || data[0].download_url;
+            } else if (data && data.url) {
+                videoUrl = data.url;
+            } else if (data && data.result && data.result.url) {
+                videoUrl = data.result.url;
             }
 
-            const videoUrl = result.result.url;
-            // If library provides title, use it
-            if (result.result.title) {
-                title = result.result.title;
+            if (!videoUrl) {
+                throw new Error('Could not extract video link. The video might be restricted.');
             }
 
-            // 📥 3. Download Video Buffer
+            // 📥 3. Video download karein
             const videoRes = await fetch(videoUrl);
-            if (!videoRes.ok) throw new Error('Failed to download the video file.');
+            if (!videoRes.ok) throw new Error('Failed to download file.');
             
             const buffer = Buffer.from(await videoRes.arrayBuffer());
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
 
-            // ⚠️ WhatsApp Video Limit Check (Max 60MB to be safe)
+            // ⚠️ WhatsApp Limit Check
             if (buffer.length > 60 * 1024 * 1024) {
                 throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
             }
 
             // 🎬 4. Send Video
-            const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Video';
-
             await sock.sendMessage(jid, { 
                 video: buffer, 
                 mimetype: 'video/mp4', 
-                fileName: `${safeTitle}.mp4`,
                 caption: `🎬 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
             }, { quoted: msg });
 
