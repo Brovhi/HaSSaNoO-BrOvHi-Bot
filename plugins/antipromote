@@ -1,0 +1,42 @@
+export default {
+    name: 'antipromote',
+    category: 'Admin',
+    description: 'Prevents unauthorized admin changes',
+
+    // Yeh function automatically trigger hota hai jab koi promote/demote karta hai
+    async participantsUpdate(sock, { id, action, participants, author }) {
+        try {
+            // Sirf promote ya demote par kaam karega
+            if (action !== 'promote' && action !== 'demote') return;
+
+            const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+            
+            // Agar bot khud action kar raha hai ya owner kar raha hai, toh ignore karein
+            if (author === botJid || !author) return;
+
+            // Check karein ke bot admin hai ya nahi
+            const groupMetadata = await sock.groupMetadata(id);
+            const botParticipant = groupMetadata.participants.find(p => p.id === botJid);
+            
+            if (!botParticipant || !botParticipant.admin) return; // Agar bot admin nahi hai toh kuch nahi kar sakta
+
+            // Agar koi aur admin change kar raha hai, toh revert karein
+            console.log(`[AntiPromote] Unauthorized ${action} detected by ${author}. Reverting...`);
+
+            // Action ko undo karein
+            const undoAction = action === 'promote' ? 'demote' : 'promote';
+            
+            // Jisne action kiya usko punish karein aur jisko promote/demote kiya usko wapis original state mein layein
+            await sock.groupParticipantsUpdate(id, participants, undoAction);
+            
+            // Warning message bhejein
+            await sock.sendMessage(id, { 
+                text: `⚠️ *Anti-Promote Triggered!*\n\n@${author.split('@')[0]} tried to ${action} someone without permission. Action reverted.`,
+                mentions: [author, ...participants]
+            });
+
+        } catch (err) {
+            console.error('Antipromote error:', err);
+        }
+    }
+};
