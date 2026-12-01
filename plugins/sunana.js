@@ -31,7 +31,7 @@ Never claim to be human.
 
 async function askSunana(history) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
+  if (!apiKey) throw new Error('GEMINI_API_KEY Heroku mein set nahi hai.');
 
   const contents = history.map(message => ({
     role: message.role === 'assistant' ? 'model' : 'user',
@@ -63,33 +63,29 @@ async function askSunana(history) {
         .join('')
         .trim();
 
-      if (!answer) throw new Error('Gemini returned an empty response');
+      if (!answer) throw new Error('Gemini ne khali jawab bheja.');
       return answer;
     }
 
-    const retryable = [429, 500, 502, 503, 504].includes(response.status);
-    if (!retryable || attempt === 2) {
-      throw new Error(data.error?.message || `Gemini API error ${response.status}`);
+    if (attempt === 2) {
+      // Asli error wapas bhejein taake WhatsApp par dikhe
+      throw new Error(data.error?.message || `API Error: ${response.status}`);
     }
 
-    await new Promise(resolve => setTimeout(resolve, 1500 * (2 ** attempt)));
+    await new Promise(resolve => setTimeout(resolve, 1500));
   }
-  throw new Error('Gemini request failed');
 }
 
 export default {
   name: 'sunana',
   category: 'AI',
-  description: 'Sunana AI Chatbot',
   aliases: ['sunana-ai'],
   
-  // 1. COMMAND HANDLER (.sunana on / off)
   async run(ctx) {
     const action = (ctx.text || '').toLowerCase().trim();
 
-    // 🛑 OWNER CHECK: Agar owner nahi hai toh return kar jao
     if (!ctx.isOwner) {
-      return ctx.reply('⛔ Only the bot Owner (HaSSaN BrOvHi) can turn Sunana AI ON or OFF.');
+      return ctx.reply('⛔ Only the bot Owner can turn Sunana AI ON or OFF.');
     }
 
     if (action === 'on') {
@@ -102,37 +98,19 @@ export default {
       return ctx.reply('🌙 Sunana AI is now OFF.');
     }
 
-    if (!action || action === 'status') {
-      return ctx.reply(
-        `🌸 *SUNANA AI STATUS*\n\n` +
-        `Status: ${isEnabled() ? '🟢 ON' : '🔴 OFF'}\n` +
-        `Owner: HaSSaN BrOvHi\n` +
-        `Location: Shahdadkot, Sindh, Pakistan`
-      );
-    }
-
-    return ctx.reply('🌸 *SUNANA COMMANDS*\n\n.sunana on\n.sunana off\n.sunana status');
+    return ctx.reply(`🌸 *Status:* ${isEnabled() ? 'ON 🟢' : 'OFF 🔴'}`);
   },
 
-  // 2. AUTO-REPLY HANDLER (Har message par chalega)
+  // 👇 Yahan humne Error Handling add ki hai
   async before(ctx) {
-    const { sock, msg, jid, body, prefix, sender } = ctx;
+    const { sock, msg, jid, body, prefix, sender, reply } = ctx;
 
-    // Agar AI off hai toh kuch na kare
     if (!isEnabled()) return false;
-
-    // Agar koi command likh raha hai toh AI reply na kare
     if (body.startsWith(prefix)) return false;
-
-    // Broadcast/Status ignore kare
     if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return false;
-
-    // Khali message ignore kare
     if (!body) return false;
 
     const messageId = msg.key.id;
-    if (!messageId) return false;
-
     const lockKey = `${jid}:${messageId}`;
     if (processing.has(lockKey)) return false;
 
@@ -155,6 +133,8 @@ export default {
       return true; 
     } catch (error) {
       console.error('[Sunana Error]', error.message);
+      // 🛑 Agar API fail ho jaye, toh user ko chat mein error dikhayein
+      await reply(`⚠️ *Sunana AI Error:*\n${error.message}\n\n_Check your API key in Heroku settings._`);
       return false;
     } finally {
       processing.delete(lockKey);
