@@ -1,47 +1,101 @@
-import ytdl from '@distube/ytdl-core';
+import axios from 'axios';
+import yts from 'yt-search';
 
 export default {
     name: 'ytv',
     category: 'Downloader',
     description: 'Download YouTube videos',
-    aliases: ['ytmp4'],
-    usage: '.ytv <youtube_url>',
-
+    aliases: ['ytmp4', 'video'],
+    usage: '.ytv <video name or link>',
+    
     async run({ sock, msg, jid, args, reply }) {
         try {
-            const url = args[0]?.trim();
-            if (!url || !ytdl.validateURL(url)) {
-                return await reply('🎬 *YouTube Video Downloader*\n\n*Usage:* `.ytv <youtube_url>`');
+            let query = args && args.length > 0 ? args.join(' ') : '';
+            if (!query) return await reply('🎬 *YouTube Video*\n\n*Usage:* `.ytv Saiyaara`\n*Example:* `.ytv https://youtu.be/...`');
+
+            await reply(`⏳ Processing "${query}"...`);
+
+            let ytUrl = null;
+            let title = 'YouTube Video';
+
+            // 🛡️ 1. Check Link or Name
+            if (query.includes('youtube.com') || query.includes('youtu.be')) {
+                ytUrl = query.split(' ').find(w => w.includes('http'));
+                title = 'YouTube Video';
+            } else {
+                await reply(`🔍 Searching YouTube for "${query}"...`);
+                const search = await yts(query);
+                if (!search.videos || search.videos.length === 0) {
+                    throw new Error('Video not found on YouTube.');
+                }
+                ytUrl = search.videos[0].url;
+                title = search.videos[0].title;
             }
 
-            await reply('⏳ Downloading YouTube video...');
+            await reply(`⬇️ Downloading Video: ${title}...`);
 
-            const info = await ytdl.getInfo(url);
-            const format = ytdl.chooseFormat(info.formats, { quality: 'highest', filter: 'audioandvideo' });
-            
-            if (!format) throw new Error('No suitable video format found.');
+            let videoUrl = null;
 
-            // Download stream
-            const stream = ytdl(url, { format });
-            const chunks = [];
-            for await (const chunk of stream) {
-                chunks.push(chunk);
+            // 🟢 API 1: ABZTECH
+            try {
+                const res1 = await axios.get(`https://api-abztech.zone.id/download/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
+                if (res1.data?.status && res1.data?.download?.downloadUrl) {
+                    videoUrl = res1.data.download.downloadUrl;
+                }
+            } catch (e) { console.log('ABZTECH API Failed'); }
+
+            // 🟢 API 2: Siputzx
+            if (!videoUrl) {
+                try {
+                    const res2 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
+                    // Check different possible structures
+                    if (res2.data?.status && (res2.data?.data?.url || res2.data?.data?.mp4)) {
+                        videoUrl = res2.data.data.url || res2.data.data.mp4;
+                    }
+                } catch (e) { console.log('Siputzx API Failed'); }
             }
-            const buffer = Buffer.concat(chunks);
 
-            if (buffer.length > 60 * 1024 * 1024) { // WhatsApp limit ~64MB
-                 throw new Error('Video is too large for WhatsApp (over 60MB).');
+            // 🟢 API 3: Nexoracle
+            if (!videoUrl) {
+                try {
+                    const res3 = await axios.get(`https://api.nexoracle.com/downloader/ytmp4?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 15000 });
+                    if (res3.data?.status && (res3.data?.result?.url || res3.data?.result?.dlink)) {
+                        videoUrl = res3.data.result.url || res3.data.result.dlink;
+                    }
+                } catch (e) { console.log('Nexoracle API Failed'); }
             }
 
-            await sock.sendMessage(jid, {
-                video: buffer,
-                mimetype: 'video/mp4',
-                caption: `🎬 *${info.videoDetails.title}*\n\n> Powered by 👑 HaSSaN BrOvHi 👑`
+            if (!videoUrl) {
+                throw new Error('All video servers are currently busy. Try another video.');
+            }
+
+            // 📥 Download Video Buffer
+            const videoRes = await axios.get(videoUrl, { 
+                responseType: 'arraybuffer',
+                timeout: 60000 // 60 seconds for video
+            });
+            const buffer = Buffer.from(videoRes.data);
+
+            if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
+
+            // ⚠️ WhatsApp Video Limit Check (Approx 60MB to be safe)
+            if (buffer.length > 60 * 1024 * 1024) {
+                throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
+            }
+
+            // 🎬 Send Video
+            const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Video';
+
+            await sock.sendMessage(jid, { 
+                video: buffer, 
+                mimetype: 'video/mp4', 
+                fileName: `${safeTitle}.mp4`,
+                caption: `🎬 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
             }, { quoted: msg });
 
         } catch (err) {
-            console.error('YTV error:', err);
-            await reply(`❌ *Error:* ${err.message}`);
+            console.error('YTV Error:', err.message);
+            await reply(`❌ *Failed to download video!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
         }
     }
 };
