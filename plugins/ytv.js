@@ -1,6 +1,6 @@
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
-const yt = require('@denzy-official/youtube_scraper');
+const gifted = require('gifted-dls'); // Stable downloader package
 
 export default {
     name: 'ytv',
@@ -19,32 +19,30 @@ export default {
             let targetUrl = query;
             let title = 'YouTube Video';
 
-            // 🛡️ 1. If it's not a direct URL, search for it
+            // 🛡️ 1. Auto-search if it's not a direct link
             if (!query.includes('youtube.com') && !query.includes('youtu.be')) {
                 await reply(`🔍 Searching YouTube for "${query}"...`);
-                const searchResult = await yt.search(query);
+                const searchResult = await gifted.ytSearch(query); // Using gifted search
                 
-                if (!searchResult || !searchResult.results || searchResult.results.length === 0) {
+                if (!searchResult || !searchResult.result || searchResult.result.length === 0) {
                     throw new Error('Video not found on YouTube.');
                 }
-                targetUrl = searchResult.results[0].url;
-                title = searchResult.results[0].title;
+                targetUrl = searchResult.result[0].url;
+                title = searchResult.result[0].title;
             }
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            // 🟢 2. Fetch the video link using the scraper
-            const result = await yt.ytmp4(targetUrl);
+            // 🟢 2. Fetch video using gifted-dls
+            const result = await gifted.ytmp4(targetUrl);
             
-            if (!result || !result.status || !result.download || !result.download.url) {
+            if (!result || !result.status || !result.download) {
                 throw new Error('Failed to extract video link from YouTube.');
             }
 
-            const videoUrl = result.download.url;
-            // Use the title from the result if available (more accurate)
-            if (result.metadata && result.metadata.title) {
-                title = result.metadata.title;
-            }
+            // Extract the highest quality link available
+            const videoUrl = result.download.url || result.download.hd || result.download.sd;
+            if (!videoUrl) throw new Error('No downloadable link found.');
 
             // 📥 3. Download Video Buffer
             const videoRes = await fetch(videoUrl);
