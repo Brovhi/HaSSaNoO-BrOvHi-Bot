@@ -1,6 +1,4 @@
 import { formatUptime } from '../lib/utils.js';
-import fs from 'fs';
-import path from 'path';
 
 export default {
   name: 'alive',
@@ -19,24 +17,21 @@ export default {
       `┃ 👑 Owner: ${config.ownerName}\n` +
       `╰━━━━━━━━━━━━━━━━━━━━╯`;
 
-    // 👇 Yahan humne direct GitHub wali file ka rasta diya hai
-    const imagePath = path.join(process.cwd(), 'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i); 
+    // 👇 Aapka Cloudinary Image URL
+    const imageUrl = 'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i'; 
+    
+    // 👇 Audio URL
     const audioUrl = 'https://files.catbox.moe/bo5yvg.mp3'; 
 
     try {
       if (sock && msg) {
-        // Check karein ke picture mojood hai ya nahi
-        if (fs.existsSync(imagePath)) {
-            await sock.sendMessage(m.chat || m.from, { 
-                image: fs.readFileSync(imagePath), 
-                caption: caption 
-            }, { quoted: msg });
-        } else {
-            // Agar picture na mile toh sirf text bhej de
-            await sock.sendMessage(m.chat || m.from, { text: caption }, { quoted: msg });
-        }
+        // 1. Picture ke sath Text bhejein
+        await sock.sendMessage(m.chat || m.from, { 
+            image: { url: imageUrl }, 
+            caption: caption 
+        }, { quoted: msg });
 
-        // Phir Voice Note bhejein
+        // 2. Phir Audio bhejein
         await sock.sendMessage(m.chat || m.from, { 
             audio: { url: audioUrl }, 
             mimetype: 'audio/mp4', 
@@ -51,7 +46,3 @@ export default {
     }
   },
 };
-
-
-
-https://files.catbox.moe/bo5yvg.mp3
