@@ -1,4 +1,6 @@
-import axios from 'axios';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const { ytmp4 } = require('@kelvdra/scraper');
 import yts from 'yt-search';
 
 export default {
@@ -18,10 +20,9 @@ export default {
             let ytUrl = null;
             let title = 'YouTube Video';
 
-            // 🛡️ 1. Check Link or Name
+            // 🛡️ 1. Check if Link or Name
             if (query.includes('youtube.com') || query.includes('youtu.be')) {
                 ytUrl = query.split(' ').find(w => w.includes('http'));
-                title = 'YouTube Video';
             } else {
                 await reply(`🔍 Searching YouTube for "${query}"...`);
                 const search = await yts(query);
@@ -34,55 +35,35 @@ export default {
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            let videoUrl = null;
-
-            // 🟢 API 1: Siputzx (Best for Video)
-            try {
-                const res1 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                if (res1.data?.status && res1.data?.data?.url) {
-                    videoUrl = res1.data.data.url;
-                }
-            } catch (e) { console.log('Siputzx API Failed'); }
-
-            // 🟢 API 2: Nexoracle (Fallback 1)
-            if (!videoUrl) {
-                try {
-                    const res2 = await axios.get(`https://api.nexoracle.com/downloader/ytmp4?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res2.data?.status && (res2.data?.result?.url || res2.data?.result?.dlink)) {
-                        videoUrl = res2.data.result.url || res2.data.result.dlink;
-                    }
-                } catch (e) { console.log('Nexoracle API Failed'); }
+            // 🟢 2. Fetch Video Link via @kelvdra/scraper
+            // Aap yahan quality set kar sakte hain: '360', '480', '720', '1080'
+            const result = await ytmp4(ytUrl, '360'); 
+            
+            // Check if library successfully returned a link
+            if (!result || !result.status || !result.result || !result.result.url) {
+                throw new Error('Failed to extract video link from YouTube.');
             }
 
-            // 🟢 API 3: ABZTech (Fallback 2)
-            if (!videoUrl) {
-                try {
-                    const res3 = await axios.get(`https://api-abztech.zone.id/download/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res3.data?.status && res3.data?.download?.downloadUrl) {
-                        videoUrl = res3.data.download.downloadUrl;
-                    }
-                } catch (e) { console.log('ABZTech API Failed'); }
+            const videoUrl = result.result.url;
+            // If library provides title, use it
+            if (result.result.title) {
+                title = result.result.title;
             }
 
-            if (!videoUrl) {
-                throw new Error('Video links are currently down on all servers. Try another video.');
-            }
-
-            // 📥 Download Video Buffer
-            const videoRes = await axios.get(videoUrl, { 
-                responseType: 'arraybuffer',
-                timeout: 60000 // 60 seconds for video
-            });
-            const buffer = Buffer.from(videoRes.data);
+            // 📥 3. Download Video Buffer
+            const videoRes = await fetch(videoUrl);
+            if (!videoRes.ok) throw new Error('Failed to download the video file.');
+            
+            const buffer = Buffer.from(await videoRes.arrayBuffer());
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
 
-            // ⚠️ WhatsApp Video Limit Check (Max 60MB)
+            // ⚠️ WhatsApp Video Limit Check (Max 60MB to be safe)
             if (buffer.length > 60 * 1024 * 1024) {
                 throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
             }
 
-            // 🎬 Send Video
+            // 🎬 4. Send Video
             const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Video';
 
             await sock.sendMessage(jid, { 
