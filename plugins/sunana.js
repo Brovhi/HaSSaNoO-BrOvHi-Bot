@@ -1,6 +1,5 @@
 import db from '../lib/db.js';
 import config from '../config.js';
-import { extractText } from '../lib/utils.js';
 
 const conversations = new Map();
 const processing = new Set();
@@ -8,25 +7,22 @@ const processing = new Set();
 const SETTINGS_KEY = 'global:sunana';
 const MAX_HISTORY = 12;
 
-// Use a model ID enabled for your Gemini API key.
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+// Sahi Gemini Model
+const MODEL = process.env.GEMINI_MODEL || 'gemini-1.5-flash';
 
-const isEnabled = () =>
-  db.getGroup(SETTINGS_KEY)?.enabled ?? true;
+const isEnabled = () => {
+  try {
+    return db.getGroup(SETTINGS_KEY)?.enabled ?? true;
+  } catch (e) {
+    return true;
+  }
+};
 
 const SYSTEM_PROMPT = `
 You are Sunana, a friendly feminine AI chatbot.
-
 Your owner and creator is HaSSaN BrOvHi.
-
-Your location:
-City: Shahdadkot
-Province: Sindh
-Country: Pakistan.
-
-If asked where you are from, say:
-"I'm from Shahdadkot, Sindh, Pakistan! 🇵🇰"
-
+Your location: Shahdadkot, Sindh, Pakistan.
+If asked where you are from, say: "I'm from Shahdadkot, Sindh, Pakistan! 🇵🇰"
 Be friendly, sweet, respectful and helpful.
 Understand English, Urdu and Roman Urdu.
 Use emojis naturally.
@@ -35,18 +31,14 @@ Never claim to be human.
 
 async function askSunana(history) {
   const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY');
-  }
+  if (!apiKey) throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
 
   const contents = history.map(message => ({
     role: message.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: message.content }],
   }));
 
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await fetch(url, {
@@ -56,14 +48,9 @@ async function askSunana(history) {
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: SYSTEM_PROMPT }],
-        },
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents,
-        generationConfig: {
-          maxOutputTokens: 350,
-          temperature: 0.8,
-        },
+        generationConfig: { maxOutputTokens: 350, temperature: 0.8 },
       }),
       signal: AbortSignal.timeout(30000),
     });
@@ -76,35 +63,28 @@ async function askSunana(history) {
         .join('')
         .trim();
 
-      if (!answer) {
-        throw new Error('Gemini returned an empty response');
-      }
-
+      if (!answer) throw new Error('Gemini returned an empty response');
       return answer;
     }
 
-    const retryable = [429, 500, 502, 503, 504]
-      .includes(response.status);
-
+    const retryable = [429, 500, 502, 503, 504].includes(response.status);
     if (!retryable || attempt === 2) {
-      throw new Error(
-        data.error?.message || `Gemini API error ${response.status}`
-      );
+      throw new Error(data.error?.message || `Gemini API error ${response.status}`);
     }
 
-    await new Promise(resolve =>
-      setTimeout(resolve, 1500 * (2 ** attempt))
-    );
+    await new Promise(resolve => setTimeout(resolve, 1500 * (2 ** attempt)));
   }
-
   throw new Error('Gemini request failed');
 }
 
 export default {
   name: 'sunana',
+  category: 'AI',
+  description: 'Sunana AI Chatbot',
   aliases: ['sunana-ai'],
-  owner: true,
+  owner: true, // Sirf owner on/off kar sakta hai
 
+  // 1. COMMAND HANDLER (.sunana on / off)
   async run(ctx) {
     const action = (ctx.text || '').toLowerCase().trim();
 
@@ -123,80 +103,57 @@ export default {
         `🌸 *SUNANA AI STATUS*\n\n` +
         `Status: ${isEnabled() ? '🟢 ON' : '🔴 OFF'}\n` +
         `Owner: HaSSaN BrOvHi\n` +
-        `Creator: HaSSaN BrOvHi\n` +
         `Location: Shahdadkot, Sindh, Pakistan`
       );
     }
 
-    return ctx.reply(
-      '🌸 *SUNANA COMMANDS*\n\n' +
-      '.sunana on\n' +
-      '.sunana off\n' +
-      '.sunana status'
-    );
+    return ctx.reply('🌸 *SUNANA COMMANDS*\n\n.sunana on\n.sunana off\n.sunana status');
   },
 
-  async onMessage(sock, msg, content) {
-    const key = msg.key;
-    const jid = key?.remoteJid;
+  // 2. AUTO-REPLY HANDLER (Har message par chalega)
+  async before(ctx) {
+    const { sock, msg, jid, body, prefix, sender } = ctx;
 
-    if (!jid || key.fromMe || !isEnabled()) return;
+    // Agar AI off hai toh kuch na kare
+    if (!isEnabled()) return false;
 
-    if (
-      jid === 'status@broadcast' ||
-      jid.endsWith('@broadcast') ||
-      jid.endsWith('@newsletter')
-    ) return;
+    // Agar koi command likh raha hai toh AI reply na kare
+    if (body.startsWith(prefix)) return false;
 
-    const text = extractText(content).trim();
+    // Broadcast/Status ignore kare
+    if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return false;
 
-    if (!text || text.startsWith(config.prefix)) return;
+    // Khali message ya khud ka bheja hua message ignore kare
+    if (!body || msg.key.fromMe) return false;
 
-    const messageId = key.id;
-    if (!messageId) return;
+    const messageId = msg.key.id;
+    if (!messageId) return false;
 
     const lockKey = `${jid}:${messageId}`;
-
-    if (processing.has(lockKey)) return;
+    if (processing.has(lockKey)) return false;
 
     processing.add(lockKey);
 
     try {
-      const sender = key.participant || jid;
       const conversationKey = `${jid}:${sender}`;
-
       let history = conversations.get(conversationKey) || [];
 
-      history.push({
-        role: 'user',
-        content: text.slice(0, 3000),
-      });
-
+      history.push({ role: 'user', content: body.slice(0, 3000) });
       history = history.slice(-MAX_HISTORY);
 
       const answer = await askSunana(history);
 
-      history.push({
-        role: 'assistant',
-        content: answer,
-      });
+      history.push({ role: 'assistant', content: answer });
+      conversations.set(conversationKey, history.slice(-MAX_HISTORY));
 
-      conversations.set(
-        conversationKey,
-        history.slice(-MAX_HISTORY)
-      );
-
-      await sock.sendMessage(
-        jid,
-        { text: `🌸 *Sunana:*\n\n${answer}` },
-        { quoted: msg }
-      );
-
+      await sock.sendMessage(jid, { text: `🌸 *Sunana:*\n\n${answer}` }, { quoted: msg });
+      
+      return true; // Message handle ho gaya, handler ko aage mat badhne do
     } catch (error) {
-      console.error('[Sunana]', error.message);
+      console.error('[Sunana Error]', error.message);
+      return false;
     } finally {
       processing.delete(lockKey);
     }
-  },
+  }
 };
-      
