@@ -1,8 +1,5 @@
-import { ytdl } from 'ytdl-plus';
+import ytdl from '@pontalabs/ytdl';
 import yts from 'yt-search';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
 
 export default {
     name: 'ytv',
@@ -34,18 +31,20 @@ export default {
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            // 🟢 2. Use ytdl-plus to stream the video directly
-            const { stream, info } = await ytdl.getStream(targetUrl, { 
-                quality: 'highestvideo', 
-                format: 'mp4' 
-            });
-
-            // Read stream into a buffer
-            const chunks = [];
-            for await (const chunk of stream) {
-                chunks.push(chunk);
+            // 🟢 2. Use @pontalabs/ytdl
+            const videoData = await ytdl.downloadVideo(targetUrl, 360);
+            
+            if (!videoData || !videoData.download || !videoData.download.downloadUrl) {
+                throw new Error('Could not extract video link. The video might be restricted.');
             }
-            const buffer = Buffer.concat(chunks);
+
+            const videoUrl = videoData.download.downloadUrl;
+
+            // 📥 3. Download Video Buffer
+            const videoRes = await fetch(videoUrl);
+            if (!videoRes.ok) throw new Error('Failed to download the video file.');
+            
+            const buffer = Buffer.from(await videoRes.arrayBuffer());
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
 
@@ -54,11 +53,13 @@ export default {
                 throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
             }
 
-            // 🎬 3. Send Video
+            // 🎬 4. Send Video
+            const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Video';
+
             await sock.sendMessage(jid, { 
                 video: buffer, 
                 mimetype: 'video/mp4', 
-                fileName: `${title.replace(/[^a-zA-Z0-9 ]/g, '')}.mp4`,
+                fileName: `${safeTitle}.mp4`,
                 caption: `🎬 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
             }, { quoted: msg });
 
