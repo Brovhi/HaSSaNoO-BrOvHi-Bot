@@ -1,0 +1,15 @@
+export default {
+    name: 'grouplink',
+    category: 'Group',
+    description: 'Get the group invite link',
+    aliases: ['linkgc'],
+    usage: '.grouplink',
+    group: true,
+    botAdmin: true,
+    async run({ sock, jid, reply }) {
+        try {
+            const code = await sock.groupInviteCode(jid);
+            await reply(`🔗 *Group Link:*\nhttps://chat.whatsapp.com/${code}`);
+        } catch (err) { await reply(`❌ Error: Make sure I am an admin.`); }
+    }
+};
