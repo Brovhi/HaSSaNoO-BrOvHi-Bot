@@ -1,7 +1,7 @@
 // Shared helpers for media plugins (stickers & downloaders)
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { downloadMediaMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { getContent, extractText } from './utils.js';
+import { getContent, extractText } from '../lib/utils.js';
 
 const logger = pino({ level: 'silent' });
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36';
@@ -52,16 +52,24 @@ export async function fetchBuffer(url, maxBytes = 45 * 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
-/** Sends a list of {url, type:'image'|'video'} items (max 5). */
+/** True when the command included the word "me" (e.g. ".ig <link> me"). */
+export const wantsMe = (ctx) => ctx.args.some((a) => a.toLowerCase() === 'me');
+
+/** Where to send results: your own "Message yourself" chat for "me", otherwise this chat. */
+export const destFor = (ctx) => (wantsMe(ctx) ? jidNormalizedUser(ctx.sock.user.id) : ctx.jid);
+
+/** Sends a list of {url, type:'image'|'video'} items (max 5) to this chat, or privately with "me". */
 export async function sendItems(ctx, items, caption) {
   if (!items.length) throw new Error('No media found at that link.');
+  const dest = destFor(ctx);
+  const opts = dest === ctx.jid ? { quoted: ctx.msg } : {}; // can't quote across chats
   for (const [i, it] of items.slice(0, 5).entries()) {
     const buf = await fetchBuffer(it.url);
     const cap = i === 0 ? `${caption || ''}${credit(ctx)}` : undefined;
     await ctx.sock.sendMessage(
-      ctx.jid,
+      dest,
       it.type === 'image' ? { image: buf, caption: cap } : { video: buf, mimetype: 'video/mp4', caption: cap },
-      { quoted: ctx.msg },
+      opts,
     );
   }
 }
@@ -93,4 +101,3 @@ export function getMediaTarget(ctx) {
 
 export const downloadMedia = (ctx, target) =>
   downloadMediaMessage(target.msg, 'buffer', {}, { logger, reuploadRequest: ctx.sock.updateMediaMessage });
-  
