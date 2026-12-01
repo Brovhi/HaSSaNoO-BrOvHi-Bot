@@ -186,10 +186,23 @@ export async function handleMessage(sock, msg) {
   if (plugin.admin && !isAdmin && !isOwner) return ctx.reply('🛡️ Only group admins can use this command.');
   if (plugin.botAdmin && !isBotAdmin) return ctx.reply('🤖 I need to be a group admin to do that.');
 
+  // Reaction feedback: ⏳ as soon as the command is accepted, then ✅ (or ❌ on failure).
+  // Change the emoji with config.reactEmoji, turn off everywhere with reactEmoji: '',
+  // or turn off for one command with `react: false` in that plugin.
+  const emoji = config.reactEmoji ?? '⏳';
+  const reacts = !!emoji && plugin.react !== false;
+  const react = (text) => sock.sendMessage(jid, { react: { text, key: msg.key } }).catch(() => {});
+  if (reacts) {
+    ctx.autoReact = true; // tells helpers (like media.js) not to react a second time
+    await react(emoji);
+  }
+
   try {
     await plugin.run(ctx);
+    if (reacts) await react(ctx.failed ? '❌' : '✅');
   } catch (e) {
     console.error(`[plugin:${plugin.name}] error:`, e);
+    if (reacts) await react('❌');
     await ctx.reply('⚠️ Something went wrong while running that command.').catch(() => {});
   }
 }
@@ -210,4 +223,5 @@ export async function handleParticipantsUpdate(sock, update) {
       console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
     }
   }
-    }
+                                    }
+      
