@@ -1,0 +1,49 @@
+export default {
+    name: 'gitinfo',
+    category: 'Tools',
+    description: 'Get GitHub user information',
+    aliases: ['github', 'git'],
+    usage: '.gitinfo <username>',
+
+    async run({ sock, msg, jid, args, reply }) {
+        try {
+            const username = args[0];
+            if (!username) return await reply('👨‍💻 *GitHub Info*\n\n*Usage:* `.gitinfo Brovhi`');
+
+            await reply('⏳ Fetching GitHub data...');
+
+            // GitHub Official API (Free, No Key needed for basic info)
+            const res = await fetch(`https://api.github.com/users/${username}`, {
+                headers: { 'User-Agent': 'HaSSaN-Brovhi-Bot' }
+            });
+
+            if (!res.ok) {
+                if (res.status === 404) throw new Error('GitHub user not found.');
+                throw new Error('GitHub API is currently rate-limited.');
+            }
+
+            const data = await res.json();
+
+            const caption = 
+                `👨‍💻 *GitHub Profile* 👨‍💻\n\n` +
+                `📛 *Name:* ${data.name || 'Not set'}\n` +
+                `🆔 *Username:* @${data.login}\n` +
+                `📝 *Bio:* ${data.bio || 'No bio'}\n` +
+                `📍 *Location:* ${data.location || 'Unknown'}\n\n` +
+                `📦 *Public Repos:* ${data.public_repos}\n` +
+                `👥 *Followers:* ${data.followers}\n` +
+                `👣 *Following:* ${data.following}\n` +
+                `🔗 *Profile:* ${data.html_url}\n\n` +
+                `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`;
+
+            await sock.sendMessage(jid, { 
+                image: { url: data.avatar_url }, 
+                caption: caption 
+            }, { quoted: msg });
+
+        } catch (err) {
+            console.error('GitInfo error:', err);
+            await reply(`❌ *Error:* ${err.message}`);
+        }
+    }
+};
