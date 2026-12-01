@@ -85,6 +85,15 @@ export async function handleMessage(sock, msg) {
   if (!senderIds.length || isBlocked(senderIds)) return;
 
   const content = getContent(msg.message);
+
+  // Passive hooks (e.g. view-once capture) see every incoming message; they never block the handler.
+  for (const p of pluginList) {
+    if (typeof p.onMessage !== 'function') continue;
+    Promise.resolve()
+      .then(() => p.onMessage(sock, msg, content))
+      .catch((e) => console.error(`[plugin:${p.name}] onMessage() error:`, e?.message));
+  }
+
   const body = extractText(content).trim();
   if (!body) return;
 
@@ -201,5 +210,4 @@ export async function handleParticipantsUpdate(sock, update) {
       console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
     }
   }
-}
-  
+    }
