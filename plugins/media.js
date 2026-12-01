@@ -14,17 +14,22 @@ export const credit = (ctx) => `\n\n_📥 Downloaded by ${ctx.config.ownerName} 
 export const react = (ctx, emoji) =>
   ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.msg.key } }).catch(() => {});
 
-/** Runs a heavy job with a concurrency limit, reactions and friendly errors. */
+/** Runs a heavy job with a concurrency limit and friendly errors. */
 export async function job(ctx, fn) {
-  if (active >= MAX_ACTIVE) return ctx.reply('⏳ I am busy with other downloads. Try again in a minute.');
+  if (active >= MAX_ACTIVE) {
+    ctx.failed = true;
+    return ctx.reply('⏳ I am busy with other downloads. Try again in a minute.');
+  }
   active++;
-  await react(ctx, '⏳');
+  // When the handler already reacts (ctx.autoReact) we only report failures through ctx.failed.
+  if (!ctx.autoReact) await react(ctx, '⏳');
   try {
     await fn();
-    await react(ctx, '✅');
+    if (!ctx.autoReact) await react(ctx, '✅');
   } catch (e) {
+    ctx.failed = true;
     console.error(`[${ctx.command}] failed:`, e?.message);
-    await react(ctx, '❌');
+    if (!ctx.autoReact) await react(ctx, '❌');
     await ctx.reply(`❌ ${String(e?.message || 'Something went wrong.').slice(0, 200)}`).catch(() => {});
   } finally {
     active--;
@@ -101,4 +106,3 @@ export function getMediaTarget(ctx) {
 
 export const downloadMedia = (ctx, target) =>
   downloadMediaMessage(target.msg, 'buffer', {}, { logger, reuploadRequest: ctx.sock.updateMediaMessage });
-                                  
