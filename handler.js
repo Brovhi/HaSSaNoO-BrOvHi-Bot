@@ -21,6 +21,20 @@ const ownerNumbers = new Set(
   [config.ownerNumber].flat().map((n) => String(n).replace(/\D/g, '')),
 );
 
+// ── Bot mode (public/private) + sudo users ──
+// Saved in data/settings.json (resets when Heroku restarts). For permanent values set the
+// MODE and SUDO config vars (SUDO = comma-separated numbers, e.g. 923001112233,923004445566).
+const BOT_KEY = 'global:bot';
+const envSudo = (process.env.SUDO || '').split(/[,\s]+/).map((n) => n.replace(/\D/g, '')).filter(Boolean);
+const access = {
+  getMode: () => db.getGroup(BOT_KEY).mode ?? (String(process.env.MODE).toLowerCase() === 'private' ? 'private' : 'public'),
+  setMode: (m) => db.setGroup(BOT_KEY, { mode: m }),
+  getSudo: () => [...new Set([...envSudo, ...(db.getGroup(BOT_KEY).sudo || [])])],
+  isEnvSudo: (u) => envSudo.includes(u),
+  addSudo: (u) => db.setGroup(BOT_KEY, { sudo: [...new Set([...(db.getGroup(BOT_KEY).sudo || []), u])] }),
+  delSudo: (u) => db.setGroup(BOT_KEY, { sudo: (db.getGroup(BOT_KEY).sudo || []).filter((x) => x !== u) }),
+};
+
 // ── Plugin loader ────────────────────────────
 export async function loadPlugins() {
   commands.clear();
@@ -111,7 +125,11 @@ export async function handleMessage(sock, msg) {
   }
 
   const ownerCandidates = [...senderIds, senderParticipant?.phoneNumber, senderParticipant?.jid];
-  const isOwner = !!key.fromMe || ownerCandidates.filter(Boolean).some((j) => ownerNumbers.has(userOf(j)));
+  const known = ownerCandidates.filter(Boolean).map(userOf);
+  const isRealOwner = !!key.fromMe || known.some((u) => ownerNumbers.has(u));
+  const sudoUsers = new Set(access.getSudo());
+  const isSudo = known.some((u) => sudoUsers.has(u));
+  const isOwner = isRealOwner || isSudo; // sudo users get owner-level access
 
   const quotedInfo = getContextInfo(content);
   const quoted = quotedInfo?.stanzaId
@@ -122,7 +140,7 @@ export async function handleMessage(sock, msg) {
     sock, msg, jid, isGroup, body, prefix, command, args, text, quoted,
     sender: senderParticipant?.id || senderIds[0],
     senderParticipant, pushName: msg.pushName || '',
-    isAdmin, isBotAdmin, isOwner,
+    isAdmin, isBotAdmin, isOwner, isRealOwner, isSudo, access,
     groupMetadata, participants,
     botUsers: new Set(botIds.map(userOf)),
     config, db,
@@ -144,6 +162,9 @@ export async function handleMessage(sock, msg) {
   if (!isCmd || !command) return;
   const plugin = commands.get(command);
   if (!plugin) return;
+
+  // Private mode: only the owner and sudo users can run commands.
+  if (!isOwner && access.getMode() === 'private') return;
 
   if (!isOwner) {
     const last = cooldowns.get(ctx.sender) || 0;
@@ -180,5 +201,5 @@ export async function handleParticipantsUpdate(sock, update) {
       console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
     }
   }
-  }
-                     
+}
+  
