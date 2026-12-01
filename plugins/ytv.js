@@ -1,6 +1,5 @@
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-const gifted = require('gifted-dls'); // Stable downloader package
+import axios from 'axios';
+import yts from 'yt-search';
 
 export default {
     name: 'ytv',
@@ -16,48 +15,74 @@ export default {
 
             await reply(`⏳ Processing "${query}"...`);
 
-            let targetUrl = query;
+            let ytUrl = null;
             let title = 'YouTube Video';
 
-            // 🛡️ 1. Auto-search if it's not a direct link
-            if (!query.includes('youtube.com') && !query.includes('youtu.be')) {
+            // 🛡️ 1. Check Link or Name
+            if (query.includes('youtube.com') || query.includes('youtu.be')) {
+                ytUrl = query.split(' ').find(w => w.includes('http'));
+                title = 'YouTube Video';
+            } else {
                 await reply(`🔍 Searching YouTube for "${query}"...`);
-                const searchResult = await gifted.ytSearch(query); // Using gifted search
-                
-                if (!searchResult || !searchResult.result || searchResult.result.length === 0) {
+                const search = await yts(query);
+                if (!search.videos || search.videos.length === 0) {
                     throw new Error('Video not found on YouTube.');
                 }
-                targetUrl = searchResult.result[0].url;
-                title = searchResult.result[0].title;
+                ytUrl = search.videos[0].url;
+                title = search.videos[0].title;
             }
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            // 🟢 2. Fetch video using gifted-dls
-            const result = await gifted.ytmp4(targetUrl);
-            
-            if (!result || !result.status || !result.download) {
-                throw new Error('Failed to extract video link from YouTube.');
+            let videoUrl = null;
+
+            // 🟢 API 1: Siputzx (Best for Video)
+            try {
+                const res1 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                if (res1.data?.status && res1.data?.data?.url) {
+                    videoUrl = res1.data.data.url;
+                }
+            } catch (e) { console.log('Siputzx API Failed'); }
+
+            // 🟢 API 2: Nexoracle (Fallback 1)
+            if (!videoUrl) {
+                try {
+                    const res2 = await axios.get(`https://api.nexoracle.com/downloader/ytmp4?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                    if (res2.data?.status && (res2.data?.result?.url || res2.data?.result?.dlink)) {
+                        videoUrl = res2.data.result.url || res2.data.result.dlink;
+                    }
+                } catch (e) { console.log('Nexoracle API Failed'); }
             }
 
-            // Extract the highest quality link available
-            const videoUrl = result.download.url || result.download.hd || result.download.sd;
-            if (!videoUrl) throw new Error('No downloadable link found.');
+            // 🟢 API 3: ABZTech (Fallback 2)
+            if (!videoUrl) {
+                try {
+                    const res3 = await axios.get(`https://api-abztech.zone.id/download/ytmp4?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
+                    if (res3.data?.status && res3.data?.download?.downloadUrl) {
+                        videoUrl = res3.data.download.downloadUrl;
+                    }
+                } catch (e) { console.log('ABZTech API Failed'); }
+            }
 
-            // 📥 3. Download Video Buffer
-            const videoRes = await fetch(videoUrl);
-            if (!videoRes.ok) throw new Error('Failed to download the video file.');
-            
-            const buffer = Buffer.from(await videoRes.arrayBuffer());
+            if (!videoUrl) {
+                throw new Error('Video links are currently down on all servers. Try another video.');
+            }
+
+            // 📥 Download Video Buffer
+            const videoRes = await axios.get(videoUrl, { 
+                responseType: 'arraybuffer',
+                timeout: 60000 // 60 seconds for video
+            });
+            const buffer = Buffer.from(videoRes.data);
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
 
-            // ⚠️ WhatsApp Video Limit Check (Max 60MB to be safe)
+            // ⚠️ WhatsApp Video Limit Check (Max 60MB)
             if (buffer.length > 60 * 1024 * 1024) {
                 throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
             }
 
-            // 🎬 4. Send Video
+            // 🎬 Send Video
             const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Video';
 
             await sock.sendMessage(jid, { 
