@@ -1,0 +1,33 @@
+export default {
+    name: 'handwriting',
+    category: 'Tools',
+    description: 'Convert text to handwriting image',
+    aliases: ['write', 'handwrite'],
+    usage: '.handwriting <text>',
+
+    async run({ sock, msg, jid, args, reply }) {
+        try {
+            const text = args.join(' ');
+            if (!text) return await reply('✍️ *Text to Handwriting*\n\n*Usage:* `.handwriting Hello World`');
+
+            await reply('⏳ Writing your text...');
+
+            // Siputzx Handwriting API
+            const apiUrl = `https://api.siputzx.my.id/api/m/handwriting?text=${encodeURIComponent(text)}`;
+            const res = await fetch(apiUrl);
+            
+            if (!res.ok) throw new Error('Server is down.');
+            
+            const buffer = Buffer.from(await res.arrayBuffer());
+
+            await sock.sendMessage(jid, { 
+                image: buffer, 
+                caption: `✍️ *Handwriting Generated*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑` 
+            }, { quoted: msg });
+
+        } catch (err) {
+            console.error('Handwriting error:', err);
+            await reply(`❌ *Error:* ${err.message}`);
+        }
+    }
+};
