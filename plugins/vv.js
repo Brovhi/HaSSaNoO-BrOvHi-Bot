@@ -1,7 +1,3 @@
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-// Naya lightweight scraper
-const yt = require('@denzy-official/youtube_scraper');
 import yts from 'yt-search';
 
 export default {
@@ -34,20 +30,19 @@ export default {
 
             await reply(`⬇️ Downloading Video: ${title}...`);
 
-            // 🟢 2. Scraper se direct URL nikaalein
-            const result = await yt.ytmp4(targetUrl);
-            
-            if (!result || !result.status || !result.download || !result.download.url) {
-                throw new Error('Could not extract video link. YouTube might be blocking Heroku IPs.');
+            // 🟢 2. Use FreeAPI (No Key Required) to get direct MP4 links
+            const apiUrl = `https://freeapi.pro/api/alldl?url=${encodeURIComponent(targetUrl)}`;
+            const apiRes = await fetch(apiUrl);
+            const apiJson = await apiRes.json();
+
+            if (!apiJson.success || !apiJson.links || apiJson.links.length === 0) {
+                throw new Error('Could not extract video link. The video might be restricted.');
             }
 
-            const videoUrl = result.download.url;
-            // Agar scraper title de raha hai toh use karein
-            if (result.metadata && result.metadata.title) {
-                title = result.metadata.title;
-            }
+            // Pick the first link (usually highest quality)
+            const videoUrl = apiJson.links[0];
 
-            // 📥 3. Video download karein
+            // 📥 3. Download Video Buffer
             const videoRes = await fetch(videoUrl);
             if (!videoRes.ok) throw new Error('Failed to download the video file.');
             
@@ -55,7 +50,7 @@ export default {
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded video is empty.');
 
-            // ⚠️ WhatsApp Video Limit (Max 60MB)
+            // ⚠️ WhatsApp Video Limit Check (Max 60MB)
             if (buffer.length > 60 * 1024 * 1024) {
                 throw new Error('Video is larger than 60MB. WhatsApp cannot send it.');
             }
