@@ -82,11 +82,15 @@ export default {
   category: 'AI',
   description: 'Sunana AI Chatbot',
   aliases: ['sunana-ai'],
-  owner: true, // Sirf owner on/off kar sakta hai
-
+  
   // 1. COMMAND HANDLER (.sunana on / off)
   async run(ctx) {
     const action = (ctx.text || '').toLowerCase().trim();
+
+    // 🛑 OWNER CHECK: Agar owner nahi hai toh return kar jao
+    if (!ctx.isOwner) {
+      return ctx.reply('⛔ Only the bot Owner (HaSSaN BrOvHi) can turn Sunana AI ON or OFF.');
+    }
 
     if (action === 'on') {
       db.setGroup(SETTINGS_KEY, { enabled: true });
@@ -123,8 +127,8 @@ export default {
     // Broadcast/Status ignore kare
     if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return false;
 
-    // Khali message ya khud ka bheja hua message ignore kare
-    if (!body || msg.key.fromMe) return false;
+    // Khali message ignore kare
+    if (!body) return false;
 
     const messageId = msg.key.id;
     if (!messageId) return false;
@@ -148,7 +152,7 @@ export default {
 
       await sock.sendMessage(jid, { text: `🌸 *Sunana:*\n\n${answer}` }, { quoted: msg });
       
-      return true; // Message handle ho gaya, handler ko aage mat badhne do
+      return true; 
     } catch (error) {
       console.error('[Sunana Error]', error.message);
       return false;
