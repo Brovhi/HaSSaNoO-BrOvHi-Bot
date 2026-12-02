@@ -1,57 +1,112 @@
-async function uploadMedia(buffer, extension) {
-    const providers = [
-        {
-            name: 'Catbox',
-            url: 'https://catbox.moe/user/api.php',
-            field: 'fileToUpload',
-            extra: { reqtype: 'fileupload' }
-        },
-        {
-            name: '0x0.st',
-            url: 'https://0x0.st',
-            field: 'file'
-        }
-    ];
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
-    let lastError;
+export default {
+    name: 'tourl',
+    aliases: ['geturl', 'upload'],
+    category: 'Tools',
+    description: 'Convert image and video to URL',
+    usage: '.tourl',
 
-    for (const provider of providers) {
+    async run({ sock, msg, jid, reply }) {
         try {
-            const form = new FormData();
+            const context =
+                msg.message?.extendedTextMessage?.contextInfo;
 
-            if (provider.extra) {
-                for (const [key, value] of Object.entries(provider.extra)) {
-                    form.append(key, value);
+            const quoted = context?.quotedMessage;
+
+            const unwrap = (m) => {
+                while (m) {
+                    if (m.ephemeralMessage?.message) {
+                        m = m.ephemeralMessage.message;
+                    } else if (m.viewOnceMessage?.message) {
+                        m = m.viewOnceMessage.message;
+                    } else if (m.viewOnceMessageV2?.message) {
+                        m = m.viewOnceMessageV2.message;
+                    } else {
+                        break;
+                    }
                 }
+                return m;
+            };
+
+            const current = unwrap(msg.message);
+            const quotedContent = unwrap(quoted);
+
+            const types = {
+                imageMessage: 'jpg',
+                videoMessage: 'mp4'
+            };
+
+            let media = current;
+            let key = msg.key;
+            let type = Object.keys(types).find(k => media?.[k]);
+
+            if (!type && quotedContent) {
+                media = quotedContent;
+                type = Object.keys(types).find(k => media?.[k]);
+
+                key = {
+                    remoteJid: jid,
+                    id: context.stanzaId,
+                    participant: context.participant
+                };
             }
 
-            form.append(
-                provider.field,
-                new Blob([buffer]),
-                `hassan.${extension}`
-            );
-
-            const response = await fetch(provider.url, {
-                method: 'POST',
-                body: form,
-                signal: AbortSignal.timeout(120000)
-            });
-
-            const result = (await response.text()).trim();
-
-            if (!response.ok || !result.startsWith('http')) {
-                throw new Error(
-                    `${provider.name}: HTTP ${response.status} - ${result.slice(0, 150)}`
+            if (!type) {
+                return reply(
+                    '🔗 Reply to an image or video with .tourl'
                 );
             }
 
-            return result;
+            await reply('⏳ Downloading media...');
+
+            const buffer = await downloadMediaMessage(
+                { key, message: media },
+                'buffer',
+                {},
+                { logger: console }
+            );
+
+            if (!buffer?.length) {
+                throw new Error('Media download failed.');
+            }
+
+            await reply('☁️ Uploading media...');
+
+            const form = new FormData();
+            form.append('reqtype', 'fileupload');
+            form.append(
+                'fileToUpload',
+                new Blob([buffer]),
+                `upload.${types[type]}`
+            );
+
+            const response = await fetch(
+                'https://catbox.moe/user/api.php',
+                {
+                    method: 'POST',
+                    body: form,
+                    signal: AbortSignal.timeout(90000)
+                }
+            );
+
+            const result = (await response.text()).trim();
+
+            if (!response.ok || !result.startsWith('https://')) {
+                throw new Error(
+                    `Upload rejected: HTTP ${response.status} - ${result.slice(0, 150)}`
+                );
+            }
+
+            await reply(
+                `✅ *UPLOAD SUCCESSFUL!*\n\n` +
+                `🔗 ${result}\n\n` +
+                `👑 HaSSaNoO BrOvHi MD Bot`
+            );
 
         } catch (error) {
-            console.error(`[TOURL] ${provider.name}:`, error.message);
-            lastError = error;
+            console.error('[TOURL ERROR]', error);
+            await reply(`❌ URL Maker: ${error.message}`);
         }
     }
-
-    throw lastError || new Error('All upload providers failed.');
-}
+};
