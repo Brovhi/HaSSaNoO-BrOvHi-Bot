@@ -3,68 +3,115 @@ import axios from 'axios';
 export default {
     name: 'tg',
     category: 'Downloader',
-    description: 'Download Telegram stickers to WhatsApp',
+    description: 'Download Telegram sticker packs to WhatsApp',
     aliases: ['telesticker', 'tgsticker'],
     usage: '.tg <telegram_sticker_url>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const url = args[0]?.trim();
-            if (!url || !url.includes('t.me/addstickers/')) {
-                return await reply('🎨 *Telegram Sticker Downloader*\n\n*Usage:* `.tg <link>`\n*Example:* `.tg https://t.me/addstickers/PackName`');
+
+            if (!url || !/^https?:\/\/t\.me\/addstickers\/[a-zA-Z0-9_]+\/?$/.test(url)) {
+                return reply(
+                    '🎨 *Telegram Sticker Downloader*\n\n' +
+                    '*Usage:* `.tg <link>`\n' +
+                    '*Example:* `.tg https://t.me/addstickers/PackName`'
+                );
             }
 
-            const botToken = process.env.TELEGRAM_BOT_TOKEN;
+            const botToken = process.env.TG_BOT_TOKEN;
+
             if (!botToken) {
-                return await reply('❌ *Error:* TELEGRAM_BOT_TOKEN missing in Heroku Config Vars.');
+                return reply('❌ TG_BOT_TOKEN missing in Heroku Config Vars.');
             }
 
-            await reply('⏳ Fetching stickers from Telegram...');
+            const packName = url.match(/addstickers\/([a-zA-Z0-9_]+)/)[1];
 
-            // Sahi tarike se Pack Name nikaalein
-            const match = url.match(/addstickers\/([a-zA-Z0-9_]+)/);
-            if (!match) return await reply('❌ Invalid Telegram sticker link.');
-            const packName = match[1];
+            await reply('⏳ Fetching Telegram sticker pack...');
 
-            // Telegram API Call (Timeout ke sath)
-            const setRes = await axios.get(`https://api.telegram.org/bot${botToken}/getStickerSet?name=${packName}`, { timeout: 15000 });
-            
+            const api = `https://api.telegram.org/bot${botToken}`;
+
+            const setRes = await axios.get(
+                `${api}/getStickerSet`,
+                { params: { name: packName }, timeout: 20000 }
+            );
+
             if (!setRes.data.ok) {
-                throw new Error('Invalid sticker pack or API error.');
+                throw new Error('Sticker pack not found or inaccessible.');
             }
 
-            const stickers = setRes.data.result.stickers;
-            
-            // 🔍 Filter karein: Sirf static stickers (webp) rakhein
-            const staticStickers = stickers.filter(s => !s.is_animated && !s.is_video);
+            const stickers = setRes.data.result.stickers || [];
+            const staticStickers = stickers.filter(
+                s => !s.is_animated && !s.is_video
+            );
 
-            if (staticStickers.length === 0) {
-                return await reply('❌ *Error:* Yeh pack sirf animated ya video stickers ka hai. WhatsApp bot abhi sirf static stickers support karta hai.');
+            if (!staticStickers.length) {
+                return reply('❌ This pack has no supported static stickers.');
             }
 
-            // Sirf pehli 3 static stickers bhejenge
-            const stickersToSend = staticStickers.slice(0, 3);
+            await reply(
+                `📦 *${setRes.data.result.title}*\n` +
+                `🎨 Found ${staticStickers.length} static stickers.\n` +
+                `⏳ Sending stickers...`
+            );
 
-            for (const sticker of stickersToSend) {
-                // File Path nikaalein
-                const fileRes = await axios.get(`https://api.telegram.org/bot${botToken}/getFile?file_id=${sticker.file_id}`);
-                
-                if (!fileRes.data.ok) continue;
+            let sent = 0;
+            let failed = 0;
 
-                const filePath = fileRes.data.result.file_path;
-                const downloadUrl = `https://api.telegram.org/file/bot${botToken}/${filePath}`;
+            for (const sticker of staticStickers) {
+                try {
+                    const fileRes = await axios.get(
+                        `${api}/getFile`,
+                        {
+                            params: { file_id: sticker.file_id },
+                            timeout: 15000
+                        }
+                    );
 
-                // Sticker download karein
-                const imgRes = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
-                const buffer = Buffer.from(imgRes.data);
+                    if (!fileRes.data.ok) {
+                        failed++;
+                        continue;
+                    }
 
-                // WhatsApp par bhejein
-                await sock.sendMessage(jid, { sticker: buffer }, { quoted: msg });
+                    const filePath = fileRes.data.result.file_path;
+
+                    const downloadRes = await axios.get(
+                        `https://api.telegram.org/file/bot${botToken}/${filePath}`,
+                        {
+                            responseType: 'arraybuffer',
+                            timeout: 30000
+                        }
+                    );
+
+                    const buffer = Buffer.from(downloadRes.data);
+
+                    await sock.sendMessage(
+                        jid,
+                        { sticker: buffer },
+                        { quoted: msg }
+                    );
+
+                    sent++;
+
+                    // Small delay between messages
+                    await new Promise(resolve => setTimeout(resolve, 300));
+
+                } catch (error) {
+                    failed++;
+                    console.error('Sticker error:', error.message);
+                }
             }
+
+            await reply(
+                `✅ *Sticker pack completed!*\n\n` +
+                `📤 Sent: ${sent}\n` +
+                `❌ Failed: ${failed}\n` +
+                `📦 Total static stickers: ${staticStickers.length}`
+            );
 
         } catch (err) {
             console.error('Telegram error:', err.message);
-            await reply(`❌ *Error:* ${err.message}`);
+            await reply(`❌ *Telegram Error:* ${err.message}`);
         }
     }
 };
