@@ -6,86 +6,120 @@ const processing = new Set();
 
 const SETTINGS_KEY = 'global:sunana';
 const MAX_HISTORY = 12;
-
-// Sahi Gemini Model
-const MODEL = process.env.GEMINI_MODEL || 'gemini-1.5-flash';
-
-const isEnabled = () => {
-  try {
-    return db.getGroup(SETTINGS_KEY)?.enabled ?? true;
-  } catch (e) {
-    return true;
-  }
-};
+const MODEL =
+  process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
 
 const SYSTEM_PROMPT = `
 You are Sunana, a friendly feminine AI chatbot.
 Your owner and creator is HaSSaN BrOvHi.
-Your location: Shahdadkot, Sindh, Pakistan.
-If asked where you are from, say: "I'm from Shahdadkot, Sindh, Pakistan! 🇵🇰"
+Your location is Shahdadkot, Sindh, Pakistan.
+If asked where you are from, say:
+"I'm from Shahdadkot, Sindh, Pakistan! 🇵🇰"
 Be friendly, sweet, respectful and helpful.
 Understand English, Urdu and Roman Urdu.
 Use emojis naturally.
 Never claim to be human.
 `;
 
+function isEnabled() {
+  try {
+    return db.getGroup(SETTINGS_KEY)?.enabled ?? true;
+  } catch {
+    return true;
+  }
+}
+
 async function askSunana(history) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY Heroku mein set nahi hai.');
+
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
+  }
 
   const contents = history.map(message => ({
     role: message.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: message.content }],
   }));
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents,
-        generationConfig: { maxOutputTokens: 350, temperature: 0.8 },
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
+    let response;
+    let data;
 
-    const data = await response.json();
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: SYSTEM_PROMPT }],
+          },
+          contents,
+          generationConfig: {
+            maxOutputTokens: 350,
+            temperature: 0.8,
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+
+      data = await response.json();
+    } catch (error) {
+      if (attempt === 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      continue;
+    }
 
     if (response.ok) {
-      const answer = (data.candidates?.[0]?.content?.parts || [])
+      const answer = (
+        data.candidates?.[0]?.content?.parts || []
+      )
         .map(part => part.text || '')
         .join('')
         .trim();
 
-      if (!answer) throw new Error('Gemini ne khali jawab bheja.');
+      if (!answer) {
+        throw new Error('Gemini returned an empty response.');
+      }
+
       return answer;
     }
 
-    if (attempt === 2) {
-      // Asli error wapas bhejein taake WhatsApp par dikhe
-      throw new Error(data.error?.message || `API Error: ${response.status}`);
+    const message =
+      data.error?.message || `Gemini API Error: ${response.status}`;
+
+    if (
+      ![429, 500, 502, 503, 504].includes(response.status) ||
+      attempt === 2
+    ) {
+      throw new Error(message);
     }
 
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    await new Promise(resolve =>
+      setTimeout(resolve, 1500 * (attempt + 1))
+    );
   }
+
+  throw new Error('Gemini request failed.');
 }
 
 export default {
   name: 'sunana',
   category: 'AI',
   aliases: ['sunana-ai'],
-  
+
   async run(ctx) {
     const action = (ctx.text || '').toLowerCase().trim();
 
     if (!ctx.isOwner) {
-      return ctx.reply('⛔ Only the bot Owner can turn Sunana AI ON or OFF.');
+      return ctx.reply(
+        '⛔ Only the bot owner can control Sunana AI.'
+      );
     }
 
     if (action === 'on') {
@@ -98,46 +132,92 @@ export default {
       return ctx.reply('🌙 Sunana AI is now OFF.');
     }
 
-    return ctx.reply(`🌸 *Status:* ${isEnabled() ? 'ON 🟢' : 'OFF 🔴'}`);
+    return ctx.reply(
+      `🌸 *Sunana Status:* ${isEnabled() ? 'ON 🟢' : 'OFF 🔴'}`
+    );
   },
 
-  // 👇 Yahan humne Error Handling add ki hai
-  async before(ctx) {
-    const { sock, msg, jid, body, prefix, sender, reply } = ctx;
-
-    if (!isEnabled()) return false;
-    if (body.startsWith(prefix)) return false;
-    if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return false;
-    if (!body) return false;
-
-    const messageId = msg.key.id;
-    const lockKey = `${jid}:${messageId}`;
-    if (processing.has(lockKey)) return false;
-
-    processing.add(lockKey);
-
+  async onMessage(sock, msg, content) {
     try {
-      const conversationKey = `${jid}:${sender}`;
-      let history = conversations.get(conversationKey) || [];
+      const jid = msg?.key?.remoteJid;
 
-      history.push({ role: 'user', content: body.slice(0, 3000) });
-      history = history.slice(-MAX_HISTORY);
+      if (!jid || msg.key.fromMe) return;
+      if (!isEnabled()) return;
 
-      const answer = await askSunana(history);
+      if (
+        jid === 'status@broadcast' ||
+        jid.endsWith('@broadcast') ||
+        jid.endsWith('@newsletter')
+      ) return;
 
-      history.push({ role: 'assistant', content: answer });
-      conversations.set(conversationKey, history.slice(-MAX_HISTORY));
+      const body =
+        typeof content === 'string' ? content.trim() : '';
 
-      await sock.sendMessage(jid, { text: `🌸 *Sunana:*\n\n${answer}` }, { quoted: msg });
-      
-      return true; 
+      if (!body) return;
+
+      const prefix = config.prefix || '.';
+
+      if (body.startsWith(prefix)) return;
+
+      const messageId = msg.key.id;
+      if (!messageId) return;
+
+      const lockKey = `${jid}:${messageId}`;
+
+      if (processing.has(lockKey)) return;
+
+      processing.add(lockKey);
+
+      try {
+        const sender = msg.key.participant || jid;
+        const conversationKey = `${jid}:${sender}`;
+
+        let history =
+          conversations.get(conversationKey) || [];
+
+        history.push({
+          role: 'user',
+          content: body.slice(0, 3000),
+        });
+
+        history = history.slice(-MAX_HISTORY);
+
+        const answer = await askSunana(history);
+
+        history.push({
+          role: 'assistant',
+          content: answer,
+        });
+
+        conversations.set(
+          conversationKey,
+          history.slice(-MAX_HISTORY)
+        );
+
+        await sock.sendMessage(
+          jid,
+          {
+            text: `🌸 *Sunana:*\n\n${answer}`,
+          },
+          { quoted: msg }
+        );
+      } finally {
+        processing.delete(lockKey);
+      }
     } catch (error) {
       console.error('[Sunana Error]', error.message);
-      // 🛑 Agar API fail ho jaye, toh user ko chat mein error dikhayein
-      await reply(`⚠️ *Sunana AI Error:*\n${error.message}\n\n_Check your API key in Heroku settings._`);
-      return false;
-    } finally {
-      processing.delete(lockKey);
+
+      const jid = msg?.key?.remoteJid;
+
+      if (jid) {
+        await sock.sendMessage(
+          jid,
+          {
+            text: `⚠️ *Sunana AI Error:*\n${error.message}`,
+          },
+          { quoted: msg }
+        ).catch(() => {});
+      }
     }
-  }
+  },
 };
