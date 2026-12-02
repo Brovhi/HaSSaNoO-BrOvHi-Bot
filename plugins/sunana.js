@@ -30,6 +30,16 @@ const TTS_MODEL =
 const TTS_VOICE =
   process.env.GEMINI_TTS_VOICE || 'Kore';
 
+// ── GEMINI DIAGNOSTICS ─────────────────────────────────
+
+function logGeminiFailure(stage, model, details = {}) {
+  console.error('[SUNANA API CHECK]', {
+    stage,
+    model,
+    ...details,
+  });
+}
+
 const SYSTEM_PROMPT = `
 You are Sunana, a friendly feminine AI chatbot.
 Your owner and creator is HaSSaN BrOvHi.
@@ -176,7 +186,13 @@ async function askSunana(history) {
       });
 
       data = await response.json();
+
     } catch (error) {
+      logGeminiFailure('TEXT_AI', MODEL, {
+        error: error.message,
+        attempt: attempt + 1,
+      });
+
       if (attempt === 2) throw error;
 
       await new Promise(r => setTimeout(r, 1500));
@@ -204,14 +220,20 @@ async function askSunana(history) {
       return answer;
     }
 
-    const error =
-      data.error?.message || `Gemini API Error: ${response.status}`;
+    logGeminiFailure('TEXT_AI', MODEL, {
+      status: response.status,
+      error: data.error,
+      attempt: attempt + 1,
+    });
 
+    // Do not retry quota/rate-limit errors.
     if (
-      ![429, 500, 502, 503, 504].includes(response.status) ||
+      ![500, 502, 503, 504].includes(response.status) ||
       attempt === 2
     ) {
-      throw new Error(error);
+      throw new Error(
+        data.error?.message || `Gemini API Error: ${response.status}`
+      );
     }
 
     await new Promise(r =>
@@ -257,37 +279,54 @@ async function understandVoiceNote(msg) {
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{
-        parts: [
-          {
-            text: 'Understand this voice note. Transcribe the spoken words accurately in their original language. Return only the spoken words, without explanations.',
-          },
-          {
-            inlineData: {
-              mimeType,
-              data: audioBuffer.toString('base64'),
-            },
-          },
-        ],
-      }],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 1000,
-      },
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
+  let response;
+  let data;
 
-  const data = await response.json();
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            {
+              text: 'Understand this voice note. Transcribe the spoken words accurately in their original language. Return only the spoken words, without explanations.',
+            },
+            {
+              inlineData: {
+                mimeType,
+                data: audioBuffer.toString('base64'),
+              },
+            },
+          ],
+        }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 1000,
+        },
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+
+    data = await response.json();
+
+  } catch (error) {
+    logGeminiFailure('VOICE_UNDERSTANDING', MODEL, {
+      error: error.message,
+    });
+
+    throw error;
+  }
 
   if (!response.ok) {
+    logGeminiFailure('VOICE_UNDERSTANDING', MODEL, {
+      status: response.status,
+      error: data.error,
+    });
+
     throw new Error(
       data.error?.message || `Gemini audio error: ${response.status}`
     );
@@ -384,39 +423,56 @@ async function textToVoiceNote(text) {
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              text: text,
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: TTS_VOICE,
+  let response;
+  let data;
+
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                text: text,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: TTS_VOICE,
+              },
             },
           },
         },
-      },
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
 
-  const data = await response.json();
+    data = await response.json();
+
+  } catch (error) {
+    logGeminiFailure('VOICE_GENERATION', TTS_MODEL, {
+      error: error.message,
+    });
+
+    throw error;
+  }
 
   if (!response.ok) {
+    logGeminiFailure('VOICE_GENERATION', TTS_MODEL, {
+      status: response.status,
+      error: data.error,
+    });
+
     throw new Error(
       data.error?.message ||
       `Gemini TTS error: ${response.status}`
@@ -719,4 +775,4 @@ export default {
     }
   },
 };
-  
+      
