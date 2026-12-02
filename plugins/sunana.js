@@ -1,6 +1,13 @@
 import db from '../lib/db.js';
 import config from '../config.js';
-import { extractText, getContextInfo, userOf } from '../lib/utils.js';
+import {
+  extractText,
+  getContextInfo,
+  userOf,
+} from '../lib/utils.js';
+import {
+  downloadMediaMessage,
+} from '@whiskeysockets/baileys';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 
@@ -95,7 +102,7 @@ const botMode = () => {
   );
 };
 
-// ── IGNORE INCOMING AUDIO / VOICE NOTES ─────────────────
+// ── UNWRAP WHATSAPP MESSAGES ───────────────────────────
 
 function unwrapMessage(message) {
   let current = message;
@@ -118,10 +125,7 @@ function unwrapMessage(message) {
 }
 
 function isAudioMessage(msg, content) {
-  const message = unwrapMessage(
-    msg?.message || content
-  );
-
+  const message = unwrapMessage(msg?.message || content);
   const contentMessage = unwrapMessage(content);
 
   return Boolean(
@@ -218,6 +222,85 @@ async function askSunana(history) {
   throw new Error('Gemini request failed.');
 }
 
+// ── UNDERSTAND INCOMING VOICE NOTES ────────────────────
+
+async function understandVoiceNote(msg) {
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY.');
+  }
+
+  const message = unwrapMessage(msg?.message);
+  const audioMessage = message.audioMessage;
+
+  if (!audioMessage) return '';
+
+  const audioBuffer = await downloadMediaMessage(
+    msg,
+    'buffer',
+    {},
+    {
+      logger: console,
+      reuploadRequest: async () => msg,
+    }
+  );
+
+  if (!audioBuffer?.length) {
+    throw new Error('Could not download the voice note.');
+  }
+
+  const mimeType = (
+    audioMessage.mimetype || 'audio/ogg'
+  ).split(';')[0];
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [{
+        parts: [
+          {
+            text: 'Understand this voice note. Transcribe the spoken words accurately in their original language. Return only the spoken words, without explanations.',
+          },
+          {
+            inlineData: {
+              mimeType,
+              data: audioBuffer.toString('base64'),
+            },
+          },
+        ],
+      }],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 1000,
+      },
+    }),
+    signal: AbortSignal.timeout(60000),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.error?.message || `Gemini audio error: ${response.status}`
+    );
+  }
+
+  return (
+    data.candidates?.[0]?.content?.parts || []
+  )
+    .map(part => part.text || '')
+    .join('')
+    .trim();
+}
+
 // ── PCM TO WAV ─────────────────────────────────────────
 
 function pcmToWav(pcm) {
@@ -312,8 +395,7 @@ async function textToVoiceNote(text) {
         {
           parts: [
             {
-              text:
-                `Speak the following message directly. Do not add an introduction, explanation, or extra words. Message: ${text}`,
+              text: text,
             },
           ],
         },
@@ -455,10 +537,14 @@ export default {
 
       if (!isEnabled(jid)) return;
 
-      // Ignore incoming audio and voice notes.
-      if (isAudioMessage(msg, content)) return;
+      // Understand incoming voice notes OR normal text.
+      const hasAudio = isAudioMessage(msg, content);
 
-      const body = extractText(content).trim();
+      let body = hasAudio
+        ? await understandVoiceNote(msg)
+        : extractText(content).trim();
+
+      body = body.trim();
 
       if (!body || body.startsWith(config.prefix || '.')) {
         return;
@@ -560,7 +646,6 @@ export default {
 
         history = history.slice(-MAX_HISTORY);
 
-        // Show recording status instead of typing.
         await sock
           .sendPresenceUpdate('recording', jid)
           .catch(() => {});
