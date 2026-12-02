@@ -95,6 +95,41 @@ const botMode = () => {
   );
 };
 
+// ── IGNORE INCOMING AUDIO / VOICE NOTES ─────────────────
+
+function unwrapMessage(message) {
+  let current = message;
+
+  for (let i = 0; i < 6 && current; i++) {
+    const next =
+      current.ephemeralMessage?.message ||
+      current.viewOnceMessage?.message ||
+      current.viewOnceMessageV2?.message ||
+      current.viewOnceMessageV2Extension?.message ||
+      current.documentWithCaptionMessage?.message ||
+      current.editedMessage?.message;
+
+    if (!next) break;
+
+    current = next;
+  }
+
+  return current || {};
+}
+
+function isAudioMessage(msg, content) {
+  const message = unwrapMessage(
+    msg?.message || content
+  );
+
+  const contentMessage = unwrapMessage(content);
+
+  return Boolean(
+    message.audioMessage ||
+    contentMessage.audioMessage
+  );
+}
+
 // ── GEMINI TEXT AI ─────────────────────────────────────
 
 async function askSunana(history) {
@@ -278,7 +313,7 @@ async function textToVoiceNote(text) {
           parts: [
             {
               text:
-                `Say this naturally and warmly, like a friendly WhatsApp voice message: ${text}`,
+                `Speak the following message directly. Do not add an introduction, explanation, or extra words. Message: ${text}`,
             },
           ],
         },
@@ -330,13 +365,11 @@ async function textToVoiceNote(text) {
   let wav;
 
   if (mimeType.includes('wav')) {
-    // Gemini already returned WAV audio.
     wav = audioBuffer;
   } else if (
     mimeType.includes('pcm') ||
     mimeType.includes('l16')
   ) {
-    // Gemini returned raw PCM audio.
     wav = pcmToWav(audioBuffer);
   } else {
     throw new Error(
@@ -421,6 +454,9 @@ export default {
       ) return;
 
       if (!isEnabled(jid)) return;
+
+      // Ignore incoming audio and voice notes.
+      if (isAudioMessage(msg, content)) return;
 
       const body = extractText(content).trim();
 
@@ -524,8 +560,9 @@ export default {
 
         history = history.slice(-MAX_HISTORY);
 
+        // Show recording status instead of typing.
         await sock
-          .sendPresenceUpdate('composing', jid)
+          .sendPresenceUpdate('recording', jid)
           .catch(() => {});
 
         // Generate Gemini text.
@@ -597,4 +634,4 @@ export default {
     }
   },
 };
-              
+  
