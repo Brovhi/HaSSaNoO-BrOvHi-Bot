@@ -1,62 +1,66 @@
 export default {
-    name: 'define',
-    category: 'Tools',
-    description: 'Get the meaning of an English word',
-    aliases: ['dict', 'meaning'],
-    usage: '.define <word>',
+  name: 'define',
+  category: 'Utility',
+  aliases: ['dictionary', 'meaning'],
 
-    async run({ sock, msg, jid, args, reply }) {
-        try {
-            const word = args[0]?.toLowerCase();
-            if (!word) {
-                return await reply('📖 *Dictionary*\n\n*Usage:* `.define <word>`\n*Example:* `.define serendipity`');
-            }
+  async run(ctx) {
+    const word = (ctx.text || '').trim();
 
-            await reply('⏳ Searching dictionary...');
-
-            const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word}`, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                }
-            });
-
-            const contentType = res.headers.get('content-type');
-            
-            // Check if API returned HTML instead of JSON (Cloudflare block)
-            if (!contentType || !contentType.includes('application/json')) {
-                throw new Error('Dictionary service is temporarily unavailable. Please try again later.');
-            }
-
-            const json = await res.json();
-
-            // Handle "Word Not Found" (valid JSON 404)
-            if (json.title === 'No Definitions Found') {
-                throw new Error('Word not found. Please check the spelling.');
-            }
-
-            // Handle unexpected structure
-            if (!Array.isArray(json) || !json[0]?.meanings?.[0]) {
-                throw new Error('Could not parse definition for this word.');
-            }
-
-            const data = json[0];
-            const meaning = data.meanings[0];
-            const definition = meaning.definitions[0].definition;
-            const example = meaning.definitions[0].example 
-                ? `\n\n💡 *Example:* ${meaning.definitions[0].example}` 
-                : '';
-
-            const text = 
-                `📖 *Word:* ${data.word}\n` +
-                `📝 *Type:* ${meaning.partOfSpeech}\n\n` +
-                `📚 *Definition:*\n${definition}${example}\n\n` +
-                `> Powered by 👑 HaSSaN BrOvHi 👑`;
-
-            await reply(text);
-
-        } catch (err) {
-            console.error('Dictionary error:', err);
-            await reply(`❌ *Error:* ${err.message}`);
-        }
+    if (!word) {
+      return ctx.reply(
+        '📚 *Dictionary*\n\nUsage: .define beautiful'
+      );
     }
+
+    if (!/^[a-zA-Z'-]{1,60}$/.test(word)) {
+      return ctx.reply('❌ Please enter one English word.');
+    }
+
+    try {
+      const response = await fetch(
+        `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+
+      if (response.status === 404) {
+        return ctx.reply(`❌ No definition found for "${word}".`);
+      }
+
+      if (!response.ok) {
+        throw new Error('Dictionary service unavailable.');
+      }
+
+      const data = await response.json();
+      const entry = data[0];
+
+      const meanings = (entry.meanings || [])
+        .slice(0, 3)
+        .map((meaning, index) => {
+          const definitions = (meaning.definitions || [])
+            .slice(0, 2)
+            .map(item => `• ${item.definition}`);
+
+          return (
+            `*${index + 1}. ${meaning.partOfSpeech || 'Meaning'}*\n` +
+            definitions.join('\n')
+          );
+        });
+
+      const phonetic =
+        entry.phonetic ||
+        entry.phonetics?.find(item => item.text)?.text ||
+        'Not available';
+
+      return ctx.reply(
+        `📚 *DICTIONARY*\n\n` +
+        `🔤 Word: *${word}*\n` +
+        `🗣️ Pronunciation: ${phonetic}\n\n` +
+        meanings.join('\n\n') +
+        `\n\n_Source: Free Dictionary API_`
+      );
+    } catch (error) {
+      console.error('[Define Plugin]', error.message);
+      return ctx.reply(`⚠️ Dictionary error: ${error.message}`);
+    }
+  }
 };
