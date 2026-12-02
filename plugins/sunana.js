@@ -1,8 +1,10 @@
 import db from '../lib/db.js';
 import config from '../config.js';
 import { extractText, getContextInfo, userOf } from '../lib/utils.js';
+import { spawn } from 'node:child_process';
+import ffmpegPath from 'ffmpeg-static';
 
-const conversations = new Map(); // "chat:sender" -> history (bounded)
+const conversations = new Map();
 const processing = new Set();
 const sunanaMessageIds = new Set();
 const lastAsk = new Map();
@@ -10,8 +12,16 @@ const lastAsk = new Map();
 const MAX_HISTORY = 12;
 const MAX_CONVERSATIONS = 300;
 const COOLDOWN_MS = 2500;
-const TAG = '🌸 *Sunana:*';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+const TAG = '🌸 Sunana:';
+
+const MODEL =
+  process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+
+const TTS_MODEL =
+  process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+
+const TTS_VOICE =
+  process.env.GEMINI_TTS_VOICE || 'Kore';
 
 const SYSTEM_PROMPT = `
 You are Sunana, a friendly feminine AI chatbot.
@@ -26,186 +36,553 @@ Never claim to be human.
 Keep replies short and chatty, like a WhatsApp message.
 `;
 
-// ── on/off state ─────────────────────────────────────────────
-// Saved per chat with ".sunana on/off". Heroku forgets saved settings when it restarts, so you can
-// also set the config var SUNANA_DM=on to keep her ON by default in every private chat.
+// ── ON/OFF STATE ───────────────────────────────────────
+
 function isEnabled(jid) {
   try {
-    const saved = db.getGroup(`sunana:${jid}`).enabled;
+    const saved = db.getGroup(`sunana:${jid}`)?.enabled;
+
     if (saved !== undefined) return saved === true;
-    return !jid.endsWith('@g.us') && String(process.env.SUNANA_DM).toLowerCase() === 'on';
+
+    return (
+      !jid.endsWith('@g.us') &&
+      String(process.env.SUNANA_DM).toLowerCase() === 'on'
+    );
   } catch {
     return false;
   }
 }
 
-// ── who is the owner / what mode is the bot in ───────────────
+// ── OWNER CHECK ────────────────────────────────────────
+
 function ownerUsers() {
-  const g = db.getGroup('global:bot');
+  const g = db.getGroup('global:bot') || {};
   const fromEnv = (process.env.SUDO || '').split(/[,\s]+/);
+
   return new Set(
-    [...[config.ownerNumber].flat(), ...(g.sudo || []), ...fromEnv]
-      .map((n) => String(n).replace(/\D/g, ''))
-      .filter(Boolean),
+    [
+      ...[config.ownerNumber].flat(),
+      ...(g.sudo || []),
+      ...fromEnv,
+    ]
+      .map(n => String(n).replace(/\D/g, ''))
+      .filter(Boolean)
   );
 }
-const senderUsers = (msg) =>
-  [msg.key.participant, msg.key.participantAlt, msg.key.remoteJid, msg.key.remoteJidAlt, msg.participant]
+
+const senderUsers = msg =>
+  [
+    msg.key.participant,
+    msg.key.participantAlt,
+    msg.key.remoteJid,
+    msg.key.remoteJidAlt,
+    msg.participant,
+  ]
     .filter(Boolean)
     .map(userOf);
-const isOwnerish = (msg) => senderUsers(msg).some((u) => ownerUsers().has(u));
-const botMode = () =>
-  db.getGroup('global:bot').mode ?? (String(process.env.MODE).toLowerCase() === 'private' ? 'private' : 'public');
 
-// ── Gemini ───────────────────────────────────────────────────
+const isOwnerish = msg =>
+  senderUsers(msg).some(u => ownerUsers().has(u));
+
+const botMode = () => {
+  const g = db.getGroup('global:bot') || {};
+
+  return (
+    g.mode ??
+    (String(process.env.MODE).toLowerCase() === 'private'
+      ? 'private'
+      : 'public')
+  );
+};
+
+// ── GEMINI TEXT AI ─────────────────────────────────────
+
 async function askSunana(history) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
 
-  const contents = history.map((m) => ({
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
+  }
+
+  const contents = history.map(m => ({
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: m.content }],
   }));
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    let response, data;
+    let response;
+    let data;
+
     try {
       response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          systemInstruction: {
+            parts: [{ text: SYSTEM_PROMPT }],
+          },
           contents,
-          generationConfig: { maxOutputTokens: 800, temperature: 0.8 },
+          generationConfig: {
+            maxOutputTokens: 800,
+            temperature: 0.8,
+          },
         }),
         signal: AbortSignal.timeout(30000),
       });
+
       data = await response.json();
     } catch (error) {
       if (attempt === 2) throw error;
-      await new Promise((r) => setTimeout(r, 1500));
+
+      await new Promise(r => setTimeout(r, 1500));
       continue;
     }
 
     if (response.ok) {
-      const answer = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-      if (!answer) throw new Error(`Gemini returned an empty response (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'no reason'}).`);
+      const answer = (
+        data.candidates?.[0]?.content?.parts || []
+      )
+        .map(p => p.text || '')
+        .join('')
+        .trim();
+
+      if (!answer) {
+        throw new Error(
+          `Gemini returned an empty response: ${
+            data.candidates?.[0]?.finishReason ||
+            data.promptFeedback?.blockReason ||
+            'no reason'
+          }`
+        );
+      }
+
       return answer;
     }
 
-    const error = data.error?.message || `Gemini API Error: ${response.status}`;
-    if (![429, 500, 502, 503, 504].includes(response.status) || attempt === 2) throw new Error(error);
-    await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    const error =
+      data.error?.message || `Gemini API Error: ${response.status}`;
+
+    if (
+      ![429, 500, 502, 503, 504].includes(response.status) ||
+      attempt === 2
+    ) {
+      throw new Error(error);
+    }
+
+    await new Promise(r =>
+      setTimeout(r, 1500 * (attempt + 1))
+    );
   }
+
   throw new Error('Gemini request failed.');
 }
+
+// ── PCM TO WAV ─────────────────────────────────────────
+
+function pcmToWav(pcm) {
+  const header = Buffer.alloc(44);
+
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(24000, 24);
+  header.writeUInt32LE(48000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+
+  return Buffer.concat([header, pcm]);
+}
+
+// ── WAV TO WHATSAPP OPUS ───────────────────────────────
+
+async function convertToVoiceNote(wav) {
+  if (!ffmpegPath) {
+    throw new Error('FFmpeg binary not found.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const ffmpeg = spawn(ffmpegPath, [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-i', 'pipe:0',
+      '-c:a', 'libopus',
+      '-b:a', '32k',
+      '-ac', '1',
+      '-ar', '48000',
+      '-f', 'ogg',
+      'pipe:1',
+    ]);
+
+    const output = [];
+    const errors = [];
+
+    ffmpeg.stdout.on('data', chunk => output.push(chunk));
+    ffmpeg.stderr.on('data', chunk => errors.push(chunk));
+
+    ffmpeg.on('error', reject);
+
+    ffmpeg.on('close', code => {
+      if (code !== 0) {
+        return reject(
+          new Error(
+            Buffer.concat(errors).toString() ||
+            `FFmpeg exited with code ${code}`
+          )
+        );
+      }
+
+      resolve(Buffer.concat(output));
+    });
+
+    ffmpeg.stdin.on('error', reject);
+    ffmpeg.stdin.end(wav);
+  });
+}
+
+// ── GEMINI TEXT TO SPEECH ──────────────────────────────
+
+async function textToVoiceNote(text) {
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY.');
+  }
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            {
+              text:
+                `Say this naturally and warmly, like a friendly WhatsApp voice message: ${text}`,
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: TTS_VOICE,
+            },
+          },
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(60000),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.error?.message ||
+      `Gemini TTS error: ${response.status}`
+    );
+  }
+
+  const audioPart =
+    data.candidates?.[0]?.content?.parts?.find(
+      part => part.inlineData?.data
+    );
+
+  if (!audioPart) {
+    throw new Error('Gemini TTS returned no audio.');
+  }
+
+  const mimeType = audioPart.inlineData.mimeType || '';
+
+  if (
+    mimeType &&
+    !mimeType.includes('pcm') &&
+    !mimeType.includes('L16')
+  ) {
+    throw new Error(`Unexpected Gemini audio format: ${mimeType}`);
+  }
+
+  const pcm = Buffer.from(
+    audioPart.inlineData.data,
+    'base64'
+  );
+
+  if (!pcm.length) {
+    throw new Error('Gemini returned empty audio.');
+  }
+
+  const wav = pcmToWav(pcm);
+
+  return await convertToVoiceNote(wav);
+}
+
+// ── REMEMBER SUNANA MESSAGE IDS ────────────────────────
+
+function rememberSunanaMessage(id) {
+  if (!id) return;
+
+  sunanaMessageIds.add(id);
+
+  if (sunanaMessageIds.size > 1000) {
+    const oldest = sunanaMessageIds.values().next().value;
+    sunanaMessageIds.delete(oldest);
+  }
+}
+
+// ── PLUGIN ─────────────────────────────────────────────
 
 export default {
   name: 'sunana',
   aliases: ['sunana-ai'],
   category: 'AI',
-  description: 'Control Sunana AI and chat with her',
+  description: 'Control Sunana AI and chat with her using voice notes',
 
   async run(ctx) {
-    if (!ctx.isOwner) return ctx.reply('⛔ Only the bot owner can control Sunana.');
+    if (!ctx.isOwner) {
+      return ctx.reply(
+        '⛔ Only the bot owner can control Sunana.'
+      );
+    }
 
     const jid = ctx.jid;
     const action = (ctx.text || '').toLowerCase().trim();
+
     const how = ctx.isGroup
-      ? '💗 In this group: reply to Sunana, @mention me, or say "Sunana" in your message.'
-      : '💗 Just send a message and Sunana will reply.';
+      ? '💗 Reply to Sunana, @mention her, or say Sunana in your message.'
+      : '💗 Just send a message and Sunana will reply with a voice note.';
 
     if (action === 'on') {
       db.setGroup(`sunana:${jid}`, { enabled: true });
-      return ctx.reply(`🌸 Sunana is ON in this chat!\n${how}`);
+
+      return ctx.reply(
+        `🌸 Sunana is ON in this chat!\n${how}`
+      );
     }
+
     if (action === 'off') {
       db.setGroup(`sunana:${jid}`, { enabled: false });
-      return ctx.reply('🌙 Sunana is now OFF in this chat.');
+
+      return ctx.reply(
+        '🌙 Sunana is now OFF in this chat.'
+      );
     }
-    return ctx.reply(`🌸 *SUNANA STATUS*\n\n${isEnabled(jid) ? '🟢 ON' : '🔴 OFF'}\n\nUse .sunana on or .sunana off`);
+
+    return ctx.reply(
+      `🌸 *SUNANA STATUS*\n\n${
+        isEnabled(jid) ? '🟢 ON' : '🔴 OFF'
+      }\n\nUse .sunana on or .sunana off`
+    );
   },
 
-  // Runs for every incoming message (needs the latest handler.js)
+  // ── HANDLE INCOMING MESSAGES ─────────────────────────
+
   async onMessage(sock, msg, content) {
     let sentError = false;
+
     try {
       const jid = msg?.key?.remoteJid;
-      if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+
+      if (
+        !jid ||
+        jid === 'status@broadcast' ||
+        jid.endsWith('@broadcast') ||
+        jid.endsWith('@newsletter')
+      ) return;
+
       if (!isEnabled(jid)) return;
 
       const body = extractText(content).trim();
-      if (!body || body.startsWith(config.prefix || '.')) return;
 
-      const botUsers = [sock.user?.id, sock.user?.lid].filter(Boolean).map(userOf);
+      if (!body || body.startsWith(config.prefix || '.')) {
+        return;
+      }
 
-      // Never answer our own messages (that would loop) — except the owner typing in "Message yourself".
+      const botUsers = [
+        sock.user?.id,
+        sock.user?.lid,
+      ]
+        .filter(Boolean)
+        .map(userOf);
+
+      // Avoid bot reply loops.
       if (msg.key.fromMe) {
         const selfChat = botUsers.includes(userOf(jid));
-        if (!selfChat || body.startsWith(TAG) || sunanaMessageIds.has(msg.key.id)) return;
-      }
-      // Private mode: only the owner / sudo users may talk to her.
-      if (botMode() === 'private' && !msg.key.fromMe && !isOwnerish(msg)) return;
 
-      // ── Should she answer this message? ──
+        if (
+          !selfChat ||
+          body.startsWith(TAG) ||
+          sunanaMessageIds.has(msg.key.id)
+        ) return;
+      }
+
+      // Private mode.
+      if (
+        botMode() === 'private' &&
+        !msg.key.fromMe &&
+        !isOwnerish(msg)
+      ) return;
+
+      // ── GROUP TRIGGERS ───────────────────────────────
+
       const isGroup = jid.endsWith('@g.us');
+
       if (isGroup) {
         const info = getContextInfo(content);
-        const mentioned = (info?.mentionedJid || []).some((id) => botUsers.includes(userOf(id)));
-        const quotedText = info?.quotedMessage ? extractText(info.quotedMessage) : '';
-        const quotedFromBot = !!info?.participant && botUsers.includes(userOf(info.participant));
-        const repliedToSunana = sunanaMessageIds.has(info?.stanzaId) || (quotedFromBot && quotedText.startsWith('🌸'));
+
+        const mentioned =
+          (info?.mentionedJid || []).some(id =>
+            botUsers.includes(userOf(id))
+          );
+
+        const quotedText = info?.quotedMessage
+          ? extractText(info.quotedMessage)
+          : '';
+
+        const quotedFromBot =
+          !!info?.participant &&
+          botUsers.includes(userOf(info.participant));
+
+        const repliedToSunana =
+          sunanaMessageIds.has(info?.stanzaId) ||
+          (quotedFromBot && quotedText.startsWith('🌸'));
+
         const calledByName = /\bsunana\b/i.test(body);
-        if (!mentioned && !repliedToSunana && !calledByName) return;
+
+        if (
+          !mentioned &&
+          !repliedToSunana &&
+          !calledByName
+        ) return;
       }
-      // In private chats she answers every message.
+
+      // ── PROCESSING LOCK ──────────────────────────────
 
       const messageId = msg.key.id;
+
       if (!messageId) return;
+
       const lockKey = `${jid}:${messageId}`;
+
       if (processing.has(lockKey)) return;
 
       const sender = msg.key.participant || jid;
       const now = Date.now();
-      if (now - (lastAsk.get(sender) || 0) < COOLDOWN_MS) return;
+
+      if (
+        now - (lastAsk.get(sender) || 0) <
+        COOLDOWN_MS
+      ) return;
+
       lastAsk.set(sender, now);
-      if (lastAsk.size > 1000) lastAsk.clear();
+
+      if (lastAsk.size > 1000) {
+        lastAsk.clear();
+      }
 
       processing.add(lockKey);
+
       try {
         const key = `${jid}:${sender}`;
+
         let history = conversations.get(key) || [];
-        history.push({ role: 'user', content: body.slice(0, 3000) });
+
+        history.push({
+          role: 'user',
+          content: body.slice(0, 3000),
+        });
+
         history = history.slice(-MAX_HISTORY);
 
-        await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+        await sock
+          .sendPresenceUpdate('composing', jid)
+          .catch(() => {});
+
+        // Generate Gemini text.
         const answer = await askSunana(history);
-        history.push({ role: 'assistant', content: answer });
+
+        history.push({
+          role: 'assistant',
+          content: answer,
+        });
 
         conversations.delete(key);
-        conversations.set(key, history.slice(-MAX_HISTORY));
-        if (conversations.size > MAX_CONVERSATIONS) conversations.delete(conversations.keys().next().value);
+        conversations.set(
+          key,
+          history.slice(-MAX_HISTORY)
+        );
 
-        const sent = await sock.sendMessage(jid, { text: `${TAG}\n\n${answer}` }, { quoted: msg });
-        if (sent?.key?.id) {
-          sunanaMessageIds.add(sent.key.id);
-          if (sunanaMessageIds.size > 1000) sunanaMessageIds.delete(sunanaMessageIds.values().next().value);
+        if (conversations.size > MAX_CONVERSATIONS) {
+          conversations.delete(
+            conversations.keys().next().value
+          );
         }
+
+        // Convert Gemini answer into a voice note.
+        const voiceNote = await textToVoiceNote(answer);
+
+        // Send WhatsApp voice note.
+        const sent = await sock.sendMessage(
+          jid,
+          {
+            audio: voiceNote,
+            mimetype: 'audio/ogg; codecs=opus',
+            ptt: true,
+          },
+          { quoted: msg }
+        );
+
+        rememberSunanaMessage(sent?.key?.id);
+
       } catch (error) {
         console.error('[Sunana Error]', error.message);
         sentError = true;
-        // Don't stay silent: the owner sees the reason, everyone else a friendly line.
-        const detail = isOwnerish(msg) ? `\n\n_${String(error.message).slice(0, 160)}_` : '';
+
+        const detail = isOwnerish(msg)
+          ? `\n\n_${String(error.message).slice(0, 160)}_`
+          : '';
+
         await sock
-          .sendMessage(jid, { text: `${TAG}\n\nSorry, I couldn't think of an answer right now 💗${detail}` }, { quoted: msg })
+          .sendMessage(
+            jid,
+            {
+              text:
+                `${TAG}\n\nSorry, I couldn't send my voice note right now 💗${detail}`,
+            },
+            { quoted: msg }
+          )
           .catch(() => {});
       } finally {
         processing.delete(lockKey);
-        sock.sendPresenceUpdate('paused', jid).catch(() => {});
+
+        sock
+          .sendPresenceUpdate('paused', jid)
+          .catch(() => {});
       }
+
     } catch (error) {
-      if (!sentError) console.error('[Sunana Error]', error.message);
+      if (!sentError) {
+        console.error('[Sunana Error]', error.message);
+      }
     }
   },
 };
