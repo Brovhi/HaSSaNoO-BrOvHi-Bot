@@ -1,11 +1,11 @@
 import axios from 'axios';
 
 export default {
-    name: 'killerboy',
-    aliases: ['killer'],
+    name: 'killer',
+    aliases: [],
     category: 'General',
     description: 'Khalil The Legend introduction',
-    usage: '.killer boy',
+    usage: '.killer',
 
     async run({ sock, msg, jid, reply }) {
         try {
@@ -28,43 +28,39 @@ export default {
 💥 *KILLER BOY*
 👑 Khalil | The Legend`;
 
-            await reply('🔥 Downloading Killer Boy video...');
+            await reply('🔥 Preparing Killer Boy introduction...');
 
             const response = await axios.get(videoUrl, {
                 responseType: 'arraybuffer',
-                timeout: 120000,
-                maxContentLength: 50 * 1024 * 1024,
-                headers: {
-                    'User-Agent': 'Mozilla/5.0'
-                }
+                timeout: 60000,
+                maxContentLength: 50 * 1024 * 1024
             });
+
+            const contentType =
+                response.headers['content-type'] || '';
+
+            if (!contentType.includes('video')) {
+                throw new Error('The link did not return a video file.');
+            }
 
             const video = Buffer.from(response.data);
 
-            if (!video.length) {
-                throw new Error('Downloaded video is empty.');
-            }
-
-            console.log('Killer video downloaded:', video.length, 'bytes');
-
-            await reply('✅ Video downloaded! Sending now...');
-
-            await sock.sendMessage(jid, {
-                video,
-                mimetype: 'video/mp4',
-                caption
-            }, {
-                quoted: msg
-            });
-
-            console.log('Killer introduction sent successfully.');
+            await sock.sendMessage(
+                jid,
+                {
+                    video,
+                    mimetype: 'video/mp4',
+                    caption
+                },
+                { quoted: msg }
+            );
 
         } catch (error) {
-            console.error('Killer plugin error:', error.response?.status, error.message);
+            console.error('Killer introduction:', error.message);
 
             await reply(
-                `❌ Killer introduction failed!\n` +
-                `Error: ${error.message}`
+                `❌ Could not send introduction video.\n` +
+                `Reason: ${error.message}`
             );
         }
     }
