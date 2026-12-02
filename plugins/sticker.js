@@ -1,279 +1,235 @@
-import {
-    downloadMediaMessage
-} from '@whiskeysockets/baileys';
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { Sticker, StickerTypes } from 'wa-sticker-formatter';
+import ffmpegPath from 'ffmpeg-static';
+import ffprobe from 'ffprobe-static';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 
-import {
-    Sticker,
-    StickerTypes
-} from 'wa-sticker-formatter';
-
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
+const execFileAsync = promisify(execFile);
 
 const MAX_DURATION = 30;
 const CHUNK_DURATION = 10;
 const MAX_STICKER_SIZE = 500 * 1024;
 
-const PACK = 'HaSSaN BrOvHi — No Need To Prove. 👑';
+const PACK_NAME = 'HaSSaNoO BrOvHi MD';
+const AUTHOR_NAME = 'Hassan Brovhi';
+
+function unwrapMessage(message) {
+    let content = message;
+
+    while (content) {
+        if (content.ephemeralMessage?.message) {
+            content = content.ephemeralMessage.message;
+        } else if (content.viewOnceMessage?.message) {
+            content = content.viewOnceMessage.message;
+        } else if (content.viewOnceMessageV2?.message) {
+            content = content.viewOnceMessageV2.message;
+        } else if (content.viewOnceMessageV2Extension?.message) {
+            content = content.viewOnceMessageV2Extension.message;
+        } else if (content.documentWithCaptionMessage?.message) {
+            content = content.documentWithCaptionMessage.message;
+        } else {
+            break;
+        }
+    }
+
+    return content;
+}
+
+function getMediaType(message) {
+    const content = unwrapMessage(message?.message || message);
+
+    if (content?.imageMessage) return 'image';
+    if (content?.videoMessage) return 'video';
+
+    return null;
+}
+
+function getQuotedMessage(message, jid) {
+    const content = unwrapMessage(message?.message || message);
+
+    const contextInfo =
+        content?.extendedTextMessage?.contextInfo ||
+        content?.imageMessage?.contextInfo ||
+        content?.videoMessage?.contextInfo;
+
+    if (!contextInfo?.quotedMessage) return null;
+
+    return {
+        key: {
+            remoteJid: jid,
+            fromMe: false,
+            id: contextInfo.stanzaId || 'quoted-message',
+            participant: contextInfo.participant
+        },
+        message: contextInfo.quotedMessage
+    };
+}
+
+async function makeVideoSticker(input, output, start, duration, fps, quality) {
+    const filter =
+        `fps=${fps},` +
+        'scale=512:512:force_original_aspect_ratio=decrease,' +
+        'pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,' +
+        'format=yuva420p';
+
+    await execFileAsync(ffmpegPath, [
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-y',
+        '-ss', String(start),
+        '-t', String(duration),
+        '-i', input,
+        '-an',
+        '-vf', filter,
+        '-c:v', 'libwebp_anim',
+        '-lossless', '0',
+        '-q:v', String(quality),
+        '-loop', '0',
+        '-preset', 'picture',
+        '-f', 'webp',
+        output
+    ]);
+}
+
+async function createVideoStickers(buffer, sendSticker) {
+    if (!ffmpegPath || !ffprobe?.path) {
+        throw new Error('FFmpeg or FFprobe binary is unavailable. Check your package installation.');
+    }
+
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hassan-sticker-'));
+    const input = path.join(tempDir, 'input.mp4');
+
+    try {
+        await fs.writeFile(input, buffer);
+
+        const { stdout } = await execFileAsync(ffprobe.path, [
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            input
+        ]);
+
+        const duration = Number.parseFloat(stdout.trim());
+
+        if (!Number.isFinite(duration) || duration <= 0) {
+            throw new Error('Could not read video duration.');
+        }
+
+        if (duration > MAX_DURATION + 0.5) {
+            throw new Error('Video must be 30 seconds or shorter.');
+        }
+
+        const parts = Math.ceil(duration / CHUNK_DURATION);
+
+        for (let i = 0; i < parts; i++) {
+            const start = i * CHUNK_DURATION;
+            const partDuration = Math.min(CHUNK_DURATION, duration - start);
+            const output = path.join(tempDir, `sticker-${i}.webp`);
+
+            let created = false;
+
+            for (const settings of [
+                { fps: 10, quality: 55 },
+                { fps: 8, quality: 40 },
+                { fps: 6, quality: 30 }
+            ]) {
+                await makeVideoSticker(
+                    input,
+                    output,
+                    start,
+                    partDuration,
+                    settings.fps,
+                    settings.quality
+                );
+
+                const stat = await fs.stat(output);
+
+                if (stat.size <= MAX_STICKER_SIZE) {
+                    created = true;
+                    break;
+                }
+            }
+
+            if (!created) {
+                throw new Error(`Video part ${i + 1} is too large to send as a sticker.`);
+            }
+
+            const stickerBuffer = await fs.readFile(output);
+            await sendSticker(stickerBuffer);
+        }
+    } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    }
+}
 
 export default {
     name: 'sticker',
-    category: 'Tools',
-    description: 'Convert images and videos into square stickers',
     aliases: ['s', 'stk', 'stiker', 'stick'],
-    usage: '.stk (reply to image or video)',
+    description: 'Convert images and videos into stickers',
+    usage: '.sticker (reply to an image or video)',
 
-    async run({ sock, msg, jid, quoted, reply }) {
-        let tempDir;
-
+    async run(ctx) {
         try {
-            function unwrap(message) {
-                let current = message;
+            const sock = ctx.sock;
+            const jid = ctx.jid;
+            const message = ctx.msg || ctx.message;
 
-                while (current) {
-                    if (current.ephemeralMessage?.message) {
-                        current = current.ephemeralMessage.message;
-                    } else if (current.viewOnceMessage?.message) {
-                        current = current.viewOnceMessage.message;
-                    } else if (current.viewOnceMessageV2?.message) {
-                        current = current.viewOnceMessageV2.message;
-                    } else if (current.documentWithCaptionMessage?.message) {
-                        current = current.documentWithCaptionMessage.message;
-                    } else {
-                        break;
-                    }
-                }
-
-                return current;
+            if (!sock || !jid || !message) {
+                return ctx.reply('❌ Could not access the WhatsApp message.');
             }
 
-            function findMedia(message) {
-                const data = unwrap(message);
+            const quoted = getQuotedMessage(message, jid);
+            const mediaMessage = getMediaType(message) ? message : quoted;
 
-                if (data?.imageMessage) {
-                    return {
-                        message: data,
-                        type: 'image'
-                    };
-                }
-
-                if (data?.videoMessage) {
-                    return {
-                        message: data,
-                        type: 'video'
-                    };
-                }
-
-                return null;
+            if (!mediaMessage) {
+                return ctx.reply('📸 Send or reply to an image/video with .sticker');
             }
 
-            let target = null;
-            let mediaType = null;
+            const mediaType = getMediaType(mediaMessage);
 
-            // Direct media
-            const direct = findMedia(msg?.message);
-
-            if (direct) {
-                target = {
-                    key: msg.key,
-                    message: direct.message
-                };
-
-                mediaType = direct.type;
+            if (!mediaType) {
+                return ctx.reply('❌ Please send an image or video.');
             }
-
-            // Quoted media
-            if (!target && quoted?.message) {
-                const found = findMedia(quoted.message);
-
-                if (found) {
-                    target = {
-                        key: {
-                            remoteJid: jid,
-                            id: quoted.id,
-                            participant: quoted.participant,
-                            fromMe: quoted.fromMe || false
-                        },
-                        message: found.message
-                    };
-
-                    mediaType = found.type;
-                }
-            }
-
-            if (!target) {
-                return reply(
-                    '❌ Reply to an image, GIF or video with *.stk*'
-                );
-            }
-
-            await reply('⏳ Processing your media...');
 
             const buffer = await downloadMediaMessage(
-                target,
+                mediaMessage,
                 'buffer',
-                {},
-                { logger: console }
+                {}
             );
 
             if (!buffer?.length) {
-                throw new Error('Media download failed.');
+                return ctx.reply('❌ Could not download that media.');
             }
 
-            // IMAGE STICKER
-            if (mediaType === 'image') {
-                const sticker = await new Sticker(buffer)
-                    .setPack(PACK)
-                    .setAuthor(AUTHOR)
-                    .setType(StickerTypes.FULL)
-                    .setQuality(75)
-                    .toBuffer();
+            const sendSticker = async (sticker) => {
+                await sock.sendMessage(jid, { sticker });
+            };
 
-                await sock.sendMessage(
-                    jid,
-                    { sticker },
-                    { quoted: msg }
-                );
+            if (mediaType === 'image') {
+                const sticker = new Sticker(buffer, {
+                    pack: PACK_NAME,
+                    author: AUTHOR_NAME,
+                    type: StickerTypes.CROPPED,
+                    quality: 75
+                });
+
+                const stickerBuffer = await sticker.toBuffer();
+                await sendSticker(stickerBuffer);
 
                 return;
             }
 
-            // VIDEO STICKERS
-            tempDir = await fs.mkdtemp(
-                path.join(os.tmpdir(), 'hassan-sticker-')
-            );
+            await createVideoStickers(buffer, sendSticker);
+        } catch (error) {
+            console.error('[STICKER ERROR]', error);
 
-            const input = path.join(tempDir, 'input.mp4');
+            const message = error?.message || 'Unknown error';
 
-            await fs.writeFile(input, buffer);
-
-            // Get video duration
-            const probe = await exec('ffprobe', [
-                '-v', 'error',
-                '-show_entries', 'format=duration',
-                '-of', 'default=noprint_wrappers=1:nokey=1',
-                input
-            ]);
-
-            const duration = Number(probe.stdout.trim());
-
-            if (!Number.isFinite(duration) || duration <= 0) {
-                throw new Error('Could not read video duration.');
-            }
-
-            if (duration > MAX_DURATION + 0.5) {
-                throw new Error(
-                    'Maximum video length is 30 seconds.'
-                );
-            }
-
-            const totalParts = Math.ceil(
-                duration / CHUNK_DURATION
-            );
-
-            await reply(
-                `🎬 Video detected: ${duration.toFixed(1)} seconds\n` +
-                `✂️ Creating ${totalParts} animated sticker(s)...`
-            );
-
-            for (let i = 0; i < totalParts; i++) {
-                const start = i * CHUNK_DURATION;
-
-                const partDuration = Math.min(
-                    CHUNK_DURATION,
-                    duration - start
-                );
-
-                const output = path.join(
-                    tempDir,
-                    `sticker-${i + 1}.webp`
-                );
-
-                // Retry with stronger compression if needed.
-                const attempts = [
-                    { fps: 10, quality: 55 },
-                    { fps: 8, quality: 40 },
-                    { fps: 6, quality: 30 }
-                ];
-
-                let created = false;
-
-                for (const settings of attempts) {
-                    await fs.rm(output, { force: true });
-
-                    await exec('ffmpeg', [
-                        '-y',
-                        '-ss', String(start),
-                        '-i', input,
-                        '-t', String(partDuration),
-                        '-vf',
-                        `fps=${settings.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`,
-                        '-an',
-                        '-c:v', 'libwebp_anim',
-                        '-loop', '0',
-                        '-quality', String(settings.quality),
-                        '-compression_level', '6',
-                        '-preset', 'picture',
-                        '-vsync', '0',
-                        '-f', 'webp',
-                        output
-                    ], {
-                        timeout: 120000,
-                        maxBuffer: 10 * 1024 * 1024
-                    });
-
-                    const stat = await fs.stat(output);
-
-                    if (
-                        stat.size > 0 &&
-                        stat.size <= MAX_STICKER_SIZE
-                    ) {
-                        created = true;
-                        break;
-                    }
-                }
-
-                if (!created) {
-                    throw new Error(
-                        `Sticker ${i + 1} is too large to send.`
-                    );
-                }
-
-                const stickerBuffer = await fs.readFile(output);
-
-                await sock.sendMessage(
-                    jid,
-                    { sticker: stickerBuffer },
-                    { quoted: msg }
-                );
-            }
-
-            await reply(
-                '✅ All video sticker parts created successfully!'
-            );
-
-        } catch (err) {
-            console.error('[STICKER ERROR]', err);
-
-            await reply(
-                '❌ Sticker creation failed.\n\n' +
-                `${err.message}`
-            );
-
-        } finally {
-            if (tempDir) {
-                await fs.rm(tempDir, {
-                    recursive: true,
-                    force: true
-                }).catch(() => {});
-            }
+            return ctx.reply(`❌ Sticker creation failed.\n${message}`);
         }
     }
 };
-            
