@@ -6,8 +6,6 @@ import {
   userOf,
 } from '../lib/utils.js';
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
-import { spawn } from 'node:child_process';
-import ffmpegPath from 'ffmpeg-static';
 
 const conversations = new Map();
 const processing = new Set();
@@ -21,21 +19,6 @@ const TAG = '🌸 Sunana:';
 
 const MODEL =
   process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
-
-// Gemini TTS
-const GEMINI_TTS_MODEL =
-  process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
-
-const GEMINI_TTS_VOICE =
-  process.env.GEMINI_TTS_VOICE || 'Kore';
-
-// ElevenLabs backup
-const ELEVENLABS_VOICE_ID =
-  process.env.ELEVENLABS_VOICE_ID ||
-  'cgSgspJ2msm6clMCkdW9';
-
-const ELEVENLABS_MODEL =
-  process.env.ELEVENLABS_MODEL || 'eleven_v3';
 
 const sleep = ms =>
   new Promise(resolve => setTimeout(resolve, ms));
@@ -62,6 +45,7 @@ Understand English, Urdu and Roman Urdu.
 Use emojis naturally.
 Never claim to be human.
 Keep replies short and chatty, like a WhatsApp message.
+Always respond using normal text messages.
 `;
 
 // ── ON/OFF STATE ───────────────────────────────────────
@@ -138,6 +122,7 @@ function unwrapMessage(message) {
       current.editedMessage?.message;
 
     if (!next) break;
+
     current = next;
   }
 
@@ -335,295 +320,6 @@ async function understandVoiceNote(msg) {
     .trim();
 }
 
-// ── AUDIO CONVERSION ───────────────────────────────────
-
-function pcmToWav(pcm, sampleRate = 24000) {
-  const header = Buffer.alloc(44);
-
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-
-  return Buffer.concat([header, pcm]);
-}
-
-async function convertToVoiceNote(inputAudio) {
-  if (!ffmpegPath) {
-    throw new Error('FFmpeg binary not found.');
-  }
-
-  return new Promise((resolve, reject) => {
-    const ffmpeg = spawn(ffmpegPath, [
-      '-hide_banner',
-      '-loglevel', 'error',
-      '-i', 'pipe:0',
-      '-c:a', 'libopus',
-      '-b:a', '32k',
-      '-ac', '1',
-      '-ar', '48000',
-      '-f', 'ogg',
-      'pipe:1',
-    ]);
-
-    const output = [];
-    const errors = [];
-
-    ffmpeg.stdout.on('data', chunk => output.push(chunk));
-    ffmpeg.stderr.on('data', chunk => errors.push(chunk));
-
-    ffmpeg.on('error', reject);
-
-    ffmpeg.on('close', code => {
-      if (code !== 0) {
-        return reject(
-          new Error(
-            Buffer.concat(errors).toString() ||
-            `FFmpeg exited with code ${code}`
-          )
-        );
-      }
-
-      const result = Buffer.concat(output);
-
-      if (!result.length) {
-        return reject(new Error('FFmpeg produced empty audio.'));
-      }
-
-      resolve(result);
-    });
-
-    ffmpeg.stdin.on('error', error => {
-      if (error.code !== 'EPIPE') reject(error);
-    });
-
-    ffmpeg.stdin.end(inputAudio);
-  });
-}
-
-// ── GEMINI TTS WITH AUTOMATIC RETRIES ──────────────────
-
-async function geminiTextToVoiceNote(text) {
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY.');
-  }
-
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent`;
-
-  // Initial attempt plus three retries.
-  const retryDelays = [2000, 5000, 10000];
-
-  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{
-            role: 'user',
-            parts: [{
-              text: text.trim(),
-              speechMetadata: {
-                style: 'A warm, friendly, natural feminine voice. Speak clearly and conversationally.',
-              },
-            }],
-          }],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: GEMINI_TTS_VOICE,
-                },
-              },
-            },
-          },
-        }),
-        signal: AbortSignal.timeout(90000),
-      });
-
-      let data;
-
-      try {
-        data = await response.json();
-      } catch {
-        throw new Error('Gemini TTS returned invalid JSON.');
-      }
-
-      if (!response.ok) {
-        const message =
-          data.error?.message ||
-          `Gemini TTS HTTP ${response.status}`;
-
-        const error = new Error(message);
-        error.retryable = [
-          408, 429, 500, 502, 503, 504,
-        ].includes(response.status);
-
-        throw error;
-      }
-
-      const parts =
-        data.candidates?.[0]?.content?.parts || [];
-
-      const audioPart = parts.find(
-        part => part.inlineData?.data
-      );
-
-      if (!audioPart) {
-        const finishReason =
-          data.candidates?.[0]?.finishReason || 'no audio returned';
-
-        const error = new Error(
-          `Gemini TTS returned no audio: ${finishReason}`
-        );
-
-        error.retryable = true;
-        throw error;
-      }
-
-      const audioBuffer = Buffer.from(
-        audioPart.inlineData.data,
-        'base64'
-      );
-
-      if (!audioBuffer.length) {
-        const error = new Error('Gemini TTS returned empty audio.');
-        error.retryable = true;
-        throw error;
-      }
-
-      const mimeType =
-        audioPart.inlineData.mimeType || 'audio/wav';
-
-      // Gemini normally returns WAV for a non-streaming request.
-      const wavBuffer = mimeType.includes('pcm')
-        ? pcmToWav(audioBuffer)
-        : audioBuffer;
-
-      console.log('[SUNANA TTS] Gemini TTS succeeded.');
-
-      return await convertToVoiceNote(wavBuffer);
-
-    } catch (error) {
-      logFailure('GEMINI_TTS', {
-        model: GEMINI_TTS_MODEL,
-        attempt: attempt + 1,
-        error: error.message,
-      });
-
-      const canRetry =
-        error.retryable === true ||
-        error.name === 'TimeoutError' ||
-        error.name === 'AbortError';
-
-      if (!canRetry || attempt === retryDelays.length) {
-        throw error;
-      }
-
-      await sleep(retryDelays[attempt]);
-    }
-  }
-
-  throw new Error('Gemini TTS failed after retries.');
-}
-
-// ── ELEVENLABS BACKUP TTS ──────────────────────────────
-
-async function elevenLabsTextToVoiceNote(text) {
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-
-  if (!apiKey) {
-    throw new Error('Missing ELEVENLABS_API_KEY.');
-  }
-
-  if (!ELEVENLABS_VOICE_ID) {
-    throw new Error('Missing ElevenLabs voice ID.');
-  }
-
-  if (!text?.trim()) {
-    throw new Error('No text was provided for voice generation.');
-  }
-
-  const url =
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(ELEVENLABS_VOICE_ID)}?output_format=mp3_44100_128`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'xi-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      text: text.trim(),
-      model_id: ELEVENLABS_MODEL,
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
-
-  if (!response.ok) {
-    let details = '';
-
-    try {
-      const data = await response.json();
-
-      details =
-        data.detail?.message ||
-        data.detail?.status ||
-        data.error ||
-        JSON.stringify(data);
-    } catch {
-      details = await response.text().catch(() => '');
-    }
-
-    throw new Error(
-      `ElevenLabs API error ${response.status}: ${String(details).slice(0, 250)}`
-    );
-  }
-
-  const mp3Buffer = Buffer.from(
-    await response.arrayBuffer()
-  );
-
-  if (!mp3Buffer.length) {
-    throw new Error('ElevenLabs returned empty audio.');
-  }
-
-  console.log('[SUNANA TTS] ElevenLabs backup succeeded.');
-
-  return await convertToVoiceNote(mp3Buffer);
-}
-
-// ── GEMINI FIRST, ELEVENLABS SECOND ────────────────────
-
-async function textToVoiceNote(text) {
-  try {
-    return await geminiTextToVoiceNote(text);
-  } catch (geminiError) {
-    console.error(
-      '[SUNANA TTS] Gemini failed. Trying ElevenLabs backup:',
-      geminiError.message
-    );
-  }
-
-  return await elevenLabsTextToVoiceNote(text);
-}
-
 // ── REMEMBER SUNANA MESSAGE IDS ────────────────────────
 
 function rememberSunanaMessage(id) {
@@ -643,7 +339,7 @@ export default {
   name: 'sunana',
   aliases: ['sunana-ai'],
   category: 'AI',
-  description: 'Control Sunana AI and chat with her using voice notes',
+  description: 'Control Sunana AI and chat with her using text',
 
   async run(ctx) {
     if (!ctx.isOwner) {
@@ -657,7 +353,7 @@ export default {
 
     const how = ctx.isGroup
       ? '💗 Reply to Sunana, @mention her, or say Sunana in your message.'
-      : '💗 Just send a message and Sunana will reply with a voice note.';
+      : '💗 Just send a message and Sunana will reply with text.';
 
     if (action === 'on') {
       db.setGroup(`sunana:${jid}`, { enabled: true });
@@ -685,11 +381,9 @@ export default {
   // ── HANDLE INCOMING MESSAGES ─────────────────────────
 
   async onMessage(sock, msg, content) {
-    let sentError = false;
+    const jid = msg?.key?.remoteJid;
 
     try {
-      const jid = msg?.key?.remoteJid;
-
       if (
         !jid ||
         jid === 'status@broadcast' ||
@@ -811,7 +505,7 @@ export default {
           .sendPresenceUpdate('recording', jid)
           .catch(() => {});
 
-        // Generate AI reply.
+        // Generate Gemini text reply.
         const answer = await askSunana(history);
 
         history.push({
@@ -831,22 +525,47 @@ export default {
           );
         }
 
-        // Try Gemini TTS, then ElevenLabs backup.
-        try {
-          const voiceNote = await textToVoiceNote(answer);
+        // Send normal WhatsApp text only.
+        const sent = await sock.sendMessage(
+          jid,
+          {
+            text: `${TAG}\n\n${answer}`,
+          },
+          { quoted: msg }
+        );
 
-          const sent = await sock.sendMessage(
-            jid,
-            {
-              audio: voiceNote,
-              mimetype: 'audio/ogg; codecs=opus',
-              ptt: true,
-            },
-            { quoted: msg }
-          );
+        rememberSunanaMessage(sent?.key?.id);
 
-          rememberSunanaMessage(sent?.key?.id);
+      } catch (error) {
+        logFailure('MESSAGE_HANDLER', {
+          error: error.message,
+          jid,
+        });
 
-        } catch (voiceError) {
-          console.error(
-            '[SUNA
+        const errorText = isOwnerish(msg)
+          ? `⚠️ Sunana AI error: ${error.message}`
+          : '🌸 Sorry, I could not reply right now. Please try again in a moment.';
+
+        await sock.sendMessage(
+          jid,
+          { text: errorText },
+          { quoted: msg }
+        ).catch(() => {});
+
+      } finally {
+        processing.delete(lockKey);
+
+        await sock
+          .sendPresenceUpdate('paused', jid)
+          .catch(() => {});
+      }
+
+    } catch (error) {
+      logFailure('ON_MESSAGE', {
+        error: error.message,
+        jid,
+      });
+    }
+  },
+};
+  
