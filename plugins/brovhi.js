@@ -1,12 +1,17 @@
 import axios from 'axios';
 
-const VIDEOS = {
-    brovhi: 'https://files.catbox.moe/m0xe43.mp4',
-    killer: 'https://files.catbox.moe/2153v8.mp4'
-};
+export default {
+    name: 'brovhi',
+    aliases: [],
+    category: 'General',
+    description: 'HaSSaN BrOvHi introduction',
+    usage: '.brovhi',
 
-const introductions = {
-    brovhi: `👑 *HaSSaN BrOvHi*
+    async run({ sock, msg, jid, reply }) {
+        try {
+            const videoUrl = 'https://files.catbox.moe/m0xe43.mp4';
+
+            const caption = `👑 *HaSSaN BrOvHi*
 ━━━━━━━━━━━━━━━━━━
 
 ⚡ *FOUNDER & CREATOR*
@@ -23,47 +28,9 @@ const introductions = {
 
 ━━━━━━━━━━━━━━━━━━
 ❤️ *HaSSaN BrOvHi*
-👑 Founder & Creator`,
+👑 Founder & Creator`;
 
-    killer: `🔥 *KHALIL — THE LEGEND*
-━━━━━━━━━━━━━━━━━━
-
-👑 *SECOND OWNER*
-🤖 HaSSaNoO BrOvHi MD Bot
-
-⚡ Known as: Killer Boy
-💎 Title: The Legend
-🤝 Second Owner of the bot.
-
-🔥 A special part of the team.
-👑 Respect, loyalty and friendship.
-
-━━━━━━━━━━━━━━━━━━
-💥 *KILLER BOY*
-👑 Khalil | The Legend`
-};
-
-export default {
-    name: 'brovhi',
-    aliases: ['killer'],
-    category: 'General',
-    description: 'Founder and second owner introductions',
-    usage: '.brovhi or .killer boy',
-
-    async run({ sock, msg, jid, args, reply }) {
-        try {
-            const isKiller =
-                args?.[0]?.toLowerCase() === 'boy';
-
-            const type = isKiller ? 'killer' : 'brovhi';
-            const videoUrl = VIDEOS[type];
-            const caption = introductions[type];
-
-            await reply(
-                isKiller
-                    ? '🔥 Preparing Killer Boy introduction...'
-                    : '👑 Preparing HaSSaN BrOvHi introduction...'
-            );
+            await reply('👑 Preparing HaSSaN BrOvHi introduction...');
 
             const response = await axios.get(videoUrl, {
                 responseType: 'arraybuffer',
@@ -71,19 +38,16 @@ export default {
                 maxContentLength: 50 * 1024 * 1024
             });
 
-            const contentType =
-                response.headers['content-type'] || '';
+            const contentType = response.headers['content-type'] || '';
 
             if (!contentType.includes('video')) {
                 throw new Error('The link did not return a video file.');
             }
 
-            const video = Buffer.from(response.data);
-
             await sock.sendMessage(
                 jid,
                 {
-                    video,
+                    video: Buffer.from(response.data),
                     mimetype: 'video/mp4',
                     caption
                 },
@@ -91,12 +55,8 @@ export default {
             );
 
         } catch (error) {
-            console.error('Introduction plugin:', error.message);
-
-            await reply(
-                `❌ Could not send introduction video.\n` +
-                `Reason: ${error.message}`
-            );
+            console.error('Brovhi introduction:', error.message);
+            await reply(`❌ Could not send introduction video.\nReason: ${error.message}`);
         }
     }
 };
