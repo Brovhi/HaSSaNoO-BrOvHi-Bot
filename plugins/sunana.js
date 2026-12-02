@@ -18,7 +18,7 @@ const MODEL =
   process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
 
 const TTS_MODEL =
-  process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+  process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
 
 const TTS_VOICE =
   process.env.GEMINI_TTS_VOICE || 'Kore';
@@ -246,7 +246,10 @@ async function convertToVoiceNote(wav) {
       resolve(Buffer.concat(output));
     });
 
-    ffmpeg.stdin.on('error', reject);
+    ffmpeg.stdin.on('error', error => {
+      if (error.code !== 'EPIPE') reject(error);
+    });
+
     ffmpeg.stdin.end(wav);
   });
 }
@@ -312,26 +315,34 @@ async function textToVoiceNote(text) {
     throw new Error('Gemini TTS returned no audio.');
   }
 
-  const mimeType = audioPart.inlineData.mimeType || '';
+  const mimeType =
+    (audioPart.inlineData.mimeType || '').toLowerCase();
 
-  if (
-    mimeType &&
-    !mimeType.includes('pcm') &&
-    !mimeType.includes('L16')
-  ) {
-    throw new Error(`Unexpected Gemini audio format: ${mimeType}`);
-  }
-
-  const pcm = Buffer.from(
+  const audioBuffer = Buffer.from(
     audioPart.inlineData.data,
     'base64'
   );
 
-  if (!pcm.length) {
+  if (!audioBuffer.length) {
     throw new Error('Gemini returned empty audio.');
   }
 
-  const wav = pcmToWav(pcm);
+  let wav;
+
+  if (mimeType.includes('wav')) {
+    // Gemini already returned WAV audio.
+    wav = audioBuffer;
+  } else if (
+    mimeType.includes('pcm') ||
+    mimeType.includes('l16')
+  ) {
+    // Gemini returned raw PCM audio.
+    wav = pcmToWav(audioBuffer);
+  } else {
+    throw new Error(
+      `Unsupported Gemini audio format: ${mimeType}`
+    );
+  }
 
   return await convertToVoiceNote(wav);
 }
@@ -586,4 +597,4 @@ export default {
     }
   },
 };
-      
+              
