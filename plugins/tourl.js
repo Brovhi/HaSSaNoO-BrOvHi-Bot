@@ -1,106 +1,164 @@
+import axios from 'axios';
+import FormData from 'form-data';
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
-// Helper 1: Upload to Catbox with User-Agent
-async function uploadToCatbox(buffer, ext) {
-    const formData = new FormData();
-    formData.append('reqtype', 'fileupload');
-    formData.append('fileToUpload', new Blob([buffer]), `file.${ext}`);
+async function uploadToCatbox(buffer, filename) {
+    const form = new FormData();
 
-    const res = await fetch('https://catbox.moe/user/api.php', {
-        method: 'POST',
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        },
-        body: formData
+    form.append('reqtype', 'fileupload');
+    form.append('fileToUpload', buffer, {
+        filename,
+        contentType: 'application/octet-stream'
     });
 
-    if (!res.ok) throw new Error('Catbox failed');
-    const text = await res.text();
-    if (!text.startsWith('http')) throw new Error('Catbox invalid response');
-    return text.trim();
-}
+    const response = await axios.post(
+        'https://catbox.moe/user/api.php',
+        form,
+        {
+            headers: {
+                ...form.getHeaders(),
+                'User-Agent': 'Mozilla/5.0'
+            },
+            timeout: 120000,
+            maxBodyLength: Infinity,
+            maxContentLength: Infinity
+        }
+    );
 
-// Helper 2: Fallback to 0x0.st
-async function uploadTo0x0(buffer, ext) {
-    const formData = new FormData();
-    formData.append('file', new Blob([buffer]), `file.${ext}`);
+    const url = String(response.data).trim();
 
-    const res = await fetch('https://0x0.st', {
-        method: 'POST',
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        body: formData
-    });
+    if (!url.startsWith('https://')) {
+        throw new Error(`Catbox rejected upload: ${url}`);
+    }
 
-    if (!res.ok) throw new Error('0x0.st failed');
-    const text = await res.text();
-    if (!text.startsWith('http')) throw new Error('0x0.st invalid response');
-    return text.trim();
+    return url;
 }
 
 export default {
     name: 'tourl',
-    category: 'Tools',
-    description: 'Convert image or video to a direct link',
     aliases: ['geturl', 'upload', 'link'],
-    usage: '.tourl (reply to image/video)',
+    category: 'Tools',
+    description: 'Convert WhatsApp media into a direct URL',
+    usage: '.tourl (reply to media)',
 
-    async run({ sock, msg, jid, quoted, reply }) {
+    async run({ sock, msg, jid, reply }) {
         try {
-            let target = null;
-            let fileExt = 'png';
+            const unwrap = message => {
+                let m = message;
 
-            const content = msg?.message;
-            const inner = content?.ephemeralMessage?.message || content;
+                while (m) {
+                    if (m.ephemeralMessage?.message) {
+                        m = m.ephemeralMessage.message;
+                    } else if (m.viewOnceMessage?.message) {
+                        m = m.viewOnceMessage.message;
+                    } else if (m.viewOnceMessageV2?.message) {
+                        m = m.viewOnceMessageV2.message;
+                    } else if (m.documentWithCaptionMessage?.message) {
+                        m = m.documentWithCaptionMessage.message;
+                    } else {
+                        break;
+                    }
+                }
 
-            if (inner?.imageMessage) {
-                target = { key: msg.key, message: inner };
-                fileExt = 'jpg';
-            } else if (inner?.videoMessage) {
-                target = { key: msg.key, message: inner };
-                fileExt = 'mp4';
-            } else if (quoted?.message) {
-                let qMsg = quoted.message;
-                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
-                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
+                return m;
+            };
 
-                if (qMsg?.imageMessage) {
-                    target = { key: { remoteJid: jid, id: quoted.id, participant: quoted.participant }, message: qMsg };
-                    fileExt = 'jpg';
-                } else if (qMsg?.videoMessage) {
-                    target = { key: { remoteJid: jid, id: quoted.id, participant: quoted.participant }, message: qMsg };
-                    fileExt = 'mp4';
+            const current = unwrap(msg.message || {});
+            const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+
+            let mediaMessage = null;
+            let extension = 'bin';
+
+            const mediaTypes = {
+                imageMessage: 'jpg',
+                videoMessage: 'mp4',
+                audioMessage: 'ogg',
+                documentMessage: 'bin',
+                stickerMessage: 'webp'
+            };
+
+            for (const [key, ext] of Object.entries(mediaTypes)) {
+                if (current[key]) {
+                    mediaMessage = current[key];
+                    extension = current[key].mimetype?.includes('pdf')
+                        ? 'pdf'
+                        : ext;
+                    break;
                 }
             }
 
-            if (!target) {
-                return await reply('🔗 *Media to Link*\n\nReply to an *image* or *video* with `.tourl` to get a direct link.');
+            if (!mediaMessage && quoted) {
+                const q = unwrap(quoted);
+
+                for (const [key, ext] of Object.entries(mediaTypes)) {
+                    if (q[key]) {
+                        mediaMessage = q[key];
+                        extension = q[key].mimetype?.includes('pdf')
+                            ? 'pdf'
+                            : ext;
+                        break;
+                    }
+                }
             }
 
-            await reply('⏳ Uploading media to server...');
-
-            const buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: console });
-            if (!buffer?.length) throw new Error('Failed to download media.');
-
-            let mediaUrl = '';
-
-            // Try Catbox first
-            try {
-                mediaUrl = await uploadToCatbox(buffer, fileExt);
-            } catch (catboxErr) {
-                console.log('[tourl] Catbox failed, trying 0x0.st...');
-                // Fallback to 0x0.st
-                mediaUrl = await uploadTo0x0(buffer, fileExt);
+            if (!mediaMessage) {
+                return reply(
+                    '🔗 *MEDIA TO URL*\n\nReply to an image, video, audio, sticker or document with `.tourl`.'
+                );
             }
 
-            if (!mediaUrl) throw new Error('All upload servers failed. Please try again.');
+            await reply('⏳ Downloading media...');
 
-            await reply(`✅ *Upload Successful!*\n\n🔗 *Direct Link:*\n${mediaUrl}\n\n> Powered by 👑 HaSSaN BrOvHi 👑`);
+            const target = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage
+                ? {
+                    key: {
+                        remoteJid: jid,
+                        id: msg.message.extendedTextMessage.contextInfo.stanzaId,
+                        participant: msg.message.extendedTextMessage.contextInfo.participant
+                    },
+                    message: unwrap(quoted)
+                }
+                : {
+                    key: msg.key,
+                    message: current
+                };
 
-        } catch (err) {
-            console.error('ToURL error:', err);
-            await reply(`❌ *Error:* ${err.message}`);
+            const buffer = await downloadMediaMessage(
+                target,
+                'buffer',
+                {},
+                { logger: console, reuploadRequest: sock.updateMediaMessage }
+            );
+
+            if (!buffer?.length) {
+                throw new Error('Media download returned an empty file.');
+            }
+
+            if (buffer.length > 150 * 1024 * 1024) {
+                throw new Error('File is larger than the 150 MB limit.');
+            }
+
+            await reply('☁️ Uploading to Catbox...');
+
+            const url = await uploadToCatbox(
+                buffer,
+                `hassan-file.${extension}`
+            );
+
+            await reply(
+                `✅ *UPLOAD SUCCESSFUL!*\n\n` +
+                `📦 Size: ${(buffer.length / 1024 / 1024).toFixed(2)} MB\n` +
+                `🔗 *Direct URL:*\n${url}\n\n` +
+                `> Powered by HaSSaNoO BrOvHi MD Bot 👑`
+            );
+
+        } catch (error) {
+            console.error('[ToURL ERROR]', error.response?.data || error);
+
+            await reply(
+                `❌ *TOURL ERROR*\n\n${error.response?.status || ''} ${error.message}\n\nPlease try again.`
+            );
         }
     }
 };
+        
