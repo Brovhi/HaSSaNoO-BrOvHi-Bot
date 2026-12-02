@@ -24,11 +24,13 @@ const TAG = '🌸 Sunana:';
 const MODEL =
   process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
 
-const TTS_MODEL =
-  process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+// ElevenLabs voice configuration
+const ELEVENLABS_VOICE_ID =
+  process.env.ELEVENLABS_VOICE_ID ||
+  '8DzKSPdgEQPaK5vKG0Rs';
 
-const TTS_VOICE =
-  process.env.GEMINI_TTS_VOICE || 'Kore';
+const ELEVENLABS_MODEL =
+  process.env.ELEVENLABS_MODEL || 'eleven_v3';
 
 // ── GEMINI DIAGNOSTICS ─────────────────────────────────
 
@@ -39,6 +41,8 @@ function logGeminiFailure(stage, model, details = {}) {
     ...details,
   });
 }
+
+// ── SYSTEM PROMPT ──────────────────────────────────────
 
 const SYSTEM_PROMPT = `
 You are Sunana, a friendly feminine AI chatbot.
@@ -226,7 +230,6 @@ async function askSunana(history) {
       attempt: attempt + 1,
     });
 
-    // Do not retry quota/rate-limit errors.
     if (
       ![500, 502, 503, 504].includes(response.status) ||
       attempt === 2
@@ -340,31 +343,9 @@ async function understandVoiceNote(msg) {
     .trim();
 }
 
-// ── PCM TO WAV ─────────────────────────────────────────
+// ── AUDIO TO WHATSAPP OPUS ─────────────────────────────
 
-function pcmToWav(pcm) {
-  const header = Buffer.alloc(44);
-
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(24000, 24);
-  header.writeUInt32LE(48000, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-
-  return Buffer.concat([header, pcm]);
-}
-
-// ── WAV TO WHATSAPP OPUS ───────────────────────────────
-
-async function convertToVoiceNote(wav) {
+async function convertToVoiceNote(inputAudio) {
   if (!ffmpegPath) {
     throw new Error('FFmpeg binary not found.');
   }
@@ -400,122 +381,111 @@ async function convertToVoiceNote(wav) {
         );
       }
 
-      resolve(Buffer.concat(output));
+      const result = Buffer.concat(output);
+
+      if (!result.length) {
+        return reject(new Error('FFmpeg produced empty audio.'));
+      }
+
+      resolve(result);
     });
 
     ffmpeg.stdin.on('error', error => {
       if (error.code !== 'EPIPE') reject(error);
     });
 
-    ffmpeg.stdin.end(wav);
+    ffmpeg.stdin.end(inputAudio);
   });
 }
 
-// ── GEMINI TEXT TO SPEECH ──────────────────────────────
+// ── ELEVENLABS TEXT TO SPEECH ──────────────────────────
 
 async function textToVoiceNote(text) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.ELEVENLABS_API_KEY;
 
   if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY.');
+    throw new Error(
+      'Missing ELEVENLABS_API_KEY in Heroku Config Vars.'
+    );
+  }
+
+  if (!ELEVENLABS_VOICE_ID) {
+    throw new Error('Missing ElevenLabs voice ID.');
+  }
+
+  if (!text || !text.trim()) {
+    throw new Error('No text was provided for voice generation.');
+  }
+
+  if (text.length > 4900) {
+    throw new Error('Sunana reply is too long for ElevenLabs.');
   }
 
   const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`;
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(ELEVENLABS_VOICE_ID)}?output_format=mp3_44100_128`;
 
   let response;
-  let data;
 
   try {
     response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
+        'xi-api-key': apiKey,
       },
       body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              {
-                text: text,
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: TTS_VOICE,
-              },
-            },
-          },
-        },
+        text: text.trim(),
+        model_id: ELEVENLABS_MODEL,
       }),
       signal: AbortSignal.timeout(60000),
     });
 
-    data = await response.json();
-
   } catch (error) {
-    logGeminiFailure('VOICE_GENERATION', TTS_MODEL, {
-      error: error.message,
+    console.error('[SUNANA ELEVENLABS ERROR]', {
+      message: error.message,
     });
 
-    throw error;
+    throw new Error(
+      `ElevenLabs connection failed: ${error.message}`
+    );
   }
 
   if (!response.ok) {
-    logGeminiFailure('VOICE_GENERATION', TTS_MODEL, {
+    let details = '';
+
+    try {
+      const data = await response.json();
+      details =
+        data.detail?.message ||
+        data.detail?.status ||
+        data.error ||
+        JSON.stringify(data);
+    } catch {
+      details = await response.text().catch(() => '');
+    }
+
+    console.error('[SUNANA ELEVENLABS ERROR]', {
       status: response.status,
-      error: data.error,
+      details,
+      model: ELEVENLABS_MODEL,
+      voiceId: ELEVENLABS_VOICE_ID,
     });
 
     throw new Error(
-      data.error?.message ||
-      `Gemini TTS error: ${response.status}`
+      `ElevenLabs API error ${response.status}: ${String(details).slice(0, 250)}`
     );
   }
 
-  const audioPart =
-    data.candidates?.[0]?.content?.parts?.find(
-      part => part.inlineData?.data
-    );
-
-  if (!audioPart) {
-    throw new Error('Gemini TTS returned no audio.');
-  }
-
-  const mimeType =
-    (audioPart.inlineData.mimeType || '').toLowerCase();
-
-  const audioBuffer = Buffer.from(
-    audioPart.inlineData.data,
-    'base64'
+  const mp3Buffer = Buffer.from(
+    await response.arrayBuffer()
   );
 
-  if (!audioBuffer.length) {
-    throw new Error('Gemini returned empty audio.');
+  if (!mp3Buffer.length) {
+    throw new Error('ElevenLabs returned empty audio.');
   }
 
-  let wav;
-
-  if (mimeType.includes('wav')) {
-    wav = audioBuffer;
-  } else if (
-    mimeType.includes('pcm') ||
-    mimeType.includes('l16')
-  ) {
-    wav = pcmToWav(audioBuffer);
-  } else {
-    throw new Error(
-      `Unsupported Gemini audio format: ${mimeType}`
-    );
-  }
-
-  return await convertToVoiceNote(wav);
+  // Convert ElevenLabs MP3 into WhatsApp-compatible OGG/Opus.
+  return await convertToVoiceNote(mp3Buffer);
 }
 
 // ── REMEMBER SUNANA MESSAGE IDS ────────────────────────
@@ -706,7 +676,7 @@ export default {
           .sendPresenceUpdate('recording', jid)
           .catch(() => {});
 
-        // Generate Gemini text.
+        // Generate the AI reply with Gemini.
         const answer = await askSunana(history);
 
         history.push({
@@ -726,7 +696,7 @@ export default {
           );
         }
 
-        // Convert Gemini answer into a voice note.
+        // Generate Sunana's voice with ElevenLabs.
         const voiceNote = await textToVoiceNote(answer);
 
         // Send WhatsApp voice note.
@@ -775,4 +745,3 @@ export default {
     }
   },
 };
-      
