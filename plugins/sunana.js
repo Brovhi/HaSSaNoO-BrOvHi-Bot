@@ -3,8 +3,8 @@ import config from '../config.js';
 
 const conversations = new Map();
 const processing = new Set();
+const sunanaMessageIds = new Set();
 
-const SETTINGS_KEY = 'global:sunana';
 const MAX_HISTORY = 12;
 const MODEL =
   process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
@@ -21,12 +21,40 @@ Use emojis naturally.
 Never claim to be human.
 `;
 
-function isEnabled() {
+function isEnabled(jid) {
   try {
-    return db.getGroup(SETTINGS_KEY)?.enabled ?? true;
+    return db.getGroup(`sunana:${jid}`)?.enabled === true;
   } catch {
-    return true;
+    return false;
   }
+}
+
+function unwrapMessage(message) {
+  let current = message;
+
+  while (current) {
+    const next =
+      current.ephemeralMessage?.message ||
+      current.viewOnceMessage?.message ||
+      current.viewOnceMessageV2?.message;
+
+    if (!next) break;
+    current = next;
+  }
+
+  return current;
+}
+
+function getText(message) {
+  const m = unwrapMessage(message);
+
+  return (
+    m?.conversation ||
+    m?.extendedTextMessage?.text ||
+    m?.imageMessage?.caption ||
+    m?.videoMessage?.caption ||
+    ''
+  ).trim();
 }
 
 async function askSunana(history) {
@@ -90,14 +118,12 @@ async function askSunana(history) {
       return answer;
     }
 
-    const message =
-      data.error?.message || `Gemini API Error: ${response.status}`;
+    const error = data.error?.message ||
+      `Gemini API Error: ${response.status}`;
 
-    if (
-      ![429, 500, 502, 503, 504].includes(response.status) ||
-      attempt === 2
-    ) {
-      throw new Error(message);
+    if (![429, 500, 502, 503, 504].includes(response.status) ||
+        attempt === 2) {
+      throw new Error(error);
     }
 
     await new Promise(resolve =>
@@ -110,30 +136,30 @@ async function askSunana(history) {
 
 export default {
   name: 'sunana',
-  category: 'AI',
   aliases: ['sunana-ai'],
+  category: 'AI',
+  description: 'Control Sunana AI and chat with her',
 
   async run(ctx) {
-    const action = (ctx.text || '').toLowerCase().trim();
-
     if (!ctx.isOwner) {
-      return ctx.reply(
-        '⛔ Only the bot owner can control Sunana AI.'
-      );
+      return ctx.reply('⛔ Only the bot owner can control Sunana.');
     }
 
+    const jid = ctx.jid;
+    const action = (ctx.text || '').toLowerCase().trim();
+
     if (action === 'on') {
-      db.setGroup(SETTINGS_KEY, { enabled: true });
-      return ctx.reply('🌸 Sunana AI is now ON! 💗');
+      db.setGroup(`sunana:${jid}`, { enabled: true });
+      return ctx.reply('🌸 Sunana is ON in this chat!\n💗 Reply to or mention Sunana to chat.');
     }
 
     if (action === 'off') {
-      db.setGroup(SETTINGS_KEY, { enabled: false });
-      return ctx.reply('🌙 Sunana AI is now OFF.');
+      db.setGroup(`sunana:${jid}`, { enabled: false });
+      return ctx.reply('🌙 Sunana is now OFF in this chat.');
     }
 
     return ctx.reply(
-      `🌸 *Sunana Status:* ${isEnabled() ? 'ON 🟢' : 'OFF 🔴'}`
+      `🌸 *SUNANA STATUS*\n\n${isEnabled(jid) ? '🟢 ON' : '🔴 OFF'}\n\nUse .sunana on or .sunana off`
     );
   },
 
@@ -142,7 +168,7 @@ export default {
       const jid = msg?.key?.remoteJid;
 
       if (!jid || msg.key.fromMe) return;
-      if (!isEnabled()) return;
+      if (!isEnabled(jid)) return;
 
       if (
         jid === 'status@broadcast' ||
@@ -150,20 +176,42 @@ export default {
         jid.endsWith('@newsletter')
       ) return;
 
-      const body =
-        typeof content === 'string' ? content.trim() : '';
+      const message = unwrapMessage(msg.message);
+      const body = getText(message) ||
+        (typeof content === 'string' ? content.trim() : '');
 
       if (!body) return;
 
       const prefix = config.prefix || '.';
-
       if (body.startsWith(prefix)) return;
+
+      const context =
+        message?.extendedTextMessage?.contextInfo ||
+        message?.imageMessage?.contextInfo ||
+        message?.videoMessage?.contextInfo;
+
+      const quotedId = context?.stanzaId;
+
+      const mentioned =
+        context?.mentionedJid || [];
+
+      const isReplyToSunana =
+        quotedId && sunanaMessageIds.has(quotedId);
+
+      const botJid = sock.user?.id?.split(':')[0] + '@s.whatsapp.net';
+
+      const isMentioned =
+        mentioned.some(id =>
+          id.split('@')[0].split(':')[0] ===
+          botJid.split('@')[0]
+        );
+
+      if (!isReplyToSunana && !isMentioned) return;
 
       const messageId = msg.key.id;
       if (!messageId) return;
 
       const lockKey = `${jid}:${messageId}`;
-
       if (processing.has(lockKey)) return;
 
       processing.add(lockKey);
@@ -172,8 +220,7 @@ export default {
         const sender = msg.key.participant || jid;
         const conversationKey = `${jid}:${sender}`;
 
-        let history =
-          conversations.get(conversationKey) || [];
+        let history = conversations.get(conversationKey) || [];
 
         history.push({
           role: 'user',
@@ -194,30 +241,29 @@ export default {
           history.slice(-MAX_HISTORY)
         );
 
-        await sock.sendMessage(
+        const sent = await sock.sendMessage(
           jid,
           {
             text: `🌸 *Sunana:*\n\n${answer}`,
           },
           { quoted: msg }
         );
+
+        if (sent?.key?.id) {
+          sunanaMessageIds.add(sent.key.id);
+
+          // Keep the in-memory ID collection bounded.
+          if (sunanaMessageIds.size > 1000) {
+            const oldest = sunanaMessageIds.values().next().value;
+            sunanaMessageIds.delete(oldest);
+          }
+        }
       } finally {
         processing.delete(lockKey);
       }
     } catch (error) {
       console.error('[Sunana Error]', error.message);
-
-      const jid = msg?.key?.remoteJid;
-
-      if (jid) {
-        await sock.sendMessage(
-          jid,
-          {
-            text: `⚠️ *Sunana AI Error:*\n${error.message}`,
-          },
-          { quoted: msg }
-        ).catch(() => {});
-      }
     }
   },
 };
+          
