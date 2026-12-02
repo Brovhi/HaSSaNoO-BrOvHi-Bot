@@ -4,43 +4,88 @@ import { Sticker, StickerTypes } from 'wa-sticker-formatter';
 export default {
     name: 'sticker',
     category: 'Tools',
-    description: 'Convert image to sticker',
-    aliases: ['s', 'stiker', 'stick'],
-    usage: '.sticker (reply to an image)',
+    description: 'Convert images, videos and GIFs into stickers',
+    aliases: ['s', 'stk', 'stiker', 'stick'],
+    usage: '.stk (reply to an image or video)',
 
     async run({ sock, msg, jid, quoted, reply }) {
         try {
-            // 🔍 Find image: direct or quoted
             let target = null;
+            let mediaType = null;
 
-            // Direct image (sent with .sticker as caption)
-            const content = msg?.message;
-            const inner = content?.ephemeralMessage?.message || content;
+            // Unwrap WhatsApp message wrappers
+            function unwrap(message) {
+                let current = message;
 
-            if (inner?.imageMessage) {
-                target = { key: msg.key, message: inner };
+                while (current) {
+                    if (current.ephemeralMessage?.message) {
+                        current = current.ephemeralMessage.message;
+                    } else if (current.viewOnceMessage?.message) {
+                        current = current.viewOnceMessage.message;
+                    } else if (current.viewOnceMessageV2?.message) {
+                        current = current.viewOnceMessageV2.message;
+                    } else if (current.documentWithCaptionMessage?.message) {
+                        current = current.documentWithCaptionMessage.message;
+                    } else {
+                        break;
+                    }
+                }
+
+                return current;
             }
-            // Quoted image
-            else if (quoted?.message) {
-                let qMsg = quoted.message;
-                if (qMsg.ephemeralMessage) qMsg = qMsg.ephemeralMessage.message;
-                if (qMsg.viewOnceMessage) qMsg = qMsg.viewOnceMessage.message;
 
-                if (qMsg?.imageMessage) {
+            function findMedia(message) {
+                const data = unwrap(message);
+
+                if (data?.imageMessage) {
+                    return { message: data, type: 'image' };
+                }
+
+                if (data?.videoMessage) {
+                    return { message: data, type: 'video' };
+                }
+
+                return null;
+            }
+
+            // Direct image/video
+            const direct = findMedia(msg?.message);
+
+            if (direct) {
+                target = {
+                    key: msg.key,
+                    message: direct.message
+                };
+
+                mediaType = direct.type;
+            }
+
+            // Replied image/video
+            if (!target && quoted?.message) {
+                const found = findMedia(quoted.message);
+
+                if (found) {
                     target = {
                         key: {
                             remoteJid: jid,
                             id: quoted.id,
                             participant: quoted.participant,
+                            fromMe: quoted.fromMe || false
                         },
-                        message: qMsg,
+                        message: found.message
                     };
+
+                    mediaType = found.type;
                 }
             }
 
             if (!target) {
-                return await reply('❌ Reply to an image with *.sticker*');
+                return reply(
+                    '❌ Reply to an image, video or GIF with *.stk*'
+                );
             }
+
+            await reply('⏳ Creating your sticker...');
 
             const buffer = await downloadMediaMessage(
                 target,
@@ -49,22 +94,43 @@ export default {
                 { logger: console }
             );
 
-            if (!buffer || !buffer.length) {
-                throw new Error('Download failed');
+            if (!buffer?.length) {
+                throw new Error('Media download failed.');
             }
 
-            const sticker = await new Sticker(buffer)
-                .setPack('HaSSaN BrOvHi MD')
-                .setAuthor('👑 HaSSaN BrOvHi 👑')
-                .setType(StickerTypes.FULL)
-                .setQuality(80)
-                .toBuffer();
+            const options = {
+                pack: 'HaSSaN BrOvHi MD',
+                author: '👑 HaSSaN BrOvHi 👑',
+                type: StickerTypes.FULL,
+                quality: 65
+            };
 
-            await sock.sendMessage(jid, { sticker }, { quoted: msg });
+            // Animated sticker settings for videos and GIFs
+            if (mediaType === 'video') {
+                options.animated = true;
+                options.fps = 10;
+                options.loop = 0;
+                options.startTime = 0;
+                options.duration = 5;
+            }
+
+            const sticker = await new Sticker(buffer, options).toBuffer();
+
+            await sock.sendMessage(
+                jid,
+                { sticker },
+                { quoted: msg }
+            );
 
         } catch (err) {
-            console.error('Sticker error:', err);
-            await reply(`❌ *Error:* ${err.message}`);
+            console.error('[STICKER ERROR]', err);
+
+            await reply(
+                '❌ Sticker creation failed.\n\n' +
+                'Check that FFmpeg is installed and the media format is supported.\n' +
+                `Error: ${err.message}`
+            );
         }
     }
 };
+                
