@@ -41,7 +41,9 @@ export default {
             });
 
             if (!response.data.ok) {
-                throw new Error(response.data.description || 'Unable to fetch pack.');
+                throw new Error(
+                    response.data.description || 'Unable to fetch pack.'
+                );
             }
 
             const pack = response.data.result;
@@ -51,21 +53,35 @@ export default {
                 return reply('❌ This sticker pack is empty.');
             }
 
+            // Detect sticker format
+            const getFormat = sticker => {
+                if (sticker.format) return sticker.format;
+                if (sticker.is_animated) return 'animated';
+                if (sticker.is_video) return 'video';
+                return 'static';
+            };
+
             const staticStickers = stickers.filter(
-                s => s.format === 'static' ||
-                    (!s.is_animated && !s.is_video)
+                s => getFormat(s) === 'static'
             );
 
-            const animated = stickers.filter(s => s.format === 'animated');
-            const videos = stickers.filter(s => s.format === 'video');
+            const animated = stickers.filter(
+                s => getFormat(s) === 'animated'
+            );
 
-            console.log('Telegram pack:', {
+            const videos = stickers.filter(
+                s => getFormat(s) === 'video'
+            );
+
+            // Diagnostic logs
+            console.log('TG PACK DEBUG:', JSON.stringify({
                 title: pack.title,
                 total: stickers.length,
                 static: staticStickers.length,
                 animated: animated.length,
-                videos: videos.length
-            });
+                video: videos.length,
+                firstSticker: stickers[0]
+            }, null, 2));
 
             await reply(
                 `📦 *${pack.title}*\n\n` +
@@ -117,23 +133,28 @@ export default {
 
                 } catch (error) {
                     failed++;
-                    console.error('TG sticker error:', error.message);
+                    console.error(
+                        `TG sticker ${i + 1} error:`,
+                        error.message
+                    );
                 }
             }
 
             await reply(
                 `✅ *Telegram Pack Finished!*\n\n` +
                 `📦 Pack: ${pack.title}\n` +
+                `🎨 Total: ${stickers.length}\n` +
                 `📤 Sent: ${sent}\n` +
                 `❌ Failed: ${failed}\n` +
                 `🎞️ Animated skipped: ${animated.length}\n` +
                 `🎥 Video skipped: ${videos.length}\n\n` +
-                `✨ Thanks for using HaSSaNoO BrOvHi MD Bot!`
+                `✨ HaSSaNoO BrOvHi MD Bot`
             );
 
         } catch (error) {
             console.error('Telegram downloader error:', error.message);
-            await reply(`❌ *Error:* ${error.message}`);
+            await reply(`❌ *Telegram Error:* ${error.message}`);
         }
     }
 };
+                        
