@@ -1,9 +1,9 @@
 import os from 'os';
+import axios from 'axios';
 
 const OWNER_NAME = '👑 HaSSaN BrOvHi 👑';
 const BOT_NAME = 'HaSSaN BrOvHi MD';
 const USER_PIC = 'https://i.ibb.co/TDrG2TgP/ERFAN-MD.jpg'; 
-// 👇 Yahan aap koi bhi cute audio ka link daal sakte hain
 const AUDIO_URL = 'https://files.catbox.moe/bo5yvg.mp3'; 
 
 const quotes = [
@@ -47,22 +47,26 @@ export default {
                 `_"${randQuote}"_\n\n` +
                 `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${OWNER_NAME}`;
 
-            // 1️⃣ Pehle Picture ke sath Text bhejein
+            // 1️⃣ Pehle Picture bhejein
             if (clientObj && chatId) {
                 await clientObj.sendMessage(chatId, { 
                     image: { url: USER_PIC }, 
                     caption: caption 
                 }, { quoted: msgObj });
 
-                // 2️⃣ Phir Cute Voice Note bhejein
+                // 2️⃣ Audio ko Buffer mein download karein (Fix for Voice Note)
                 try {
+                    const audioRes = await axios.get(AUDIO_URL, { responseType: 'arraybuffer' });
+                    const audioBuffer = Buffer.from(audioRes.data);
+
                     await clientObj.sendMessage(chatId, { 
-                        audio: { url: AUDIO_URL }, 
-                        mimetype: 'audio/mp4', 
-                        ptt: true // ptt: true ka matlab hai voice note (mic icon)
+                        audio: audioBuffer, 
+                        mimetype: 'audio/mpeg', // MP3 ke liye yeh zaroori hai
+                        ptt: true, // Voice note (mic icon) banayega
+                        fileName: 'alive.mp3'
                     }, { quoted: msgObj });
                 } catch (audioErr) {
-                    console.log('Audio send failed:', audioErr.message);
+                    console.log('Audio download failed:', audioErr.message);
                 }
 
             } else {
