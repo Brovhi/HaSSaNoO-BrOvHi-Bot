@@ -36,6 +36,9 @@ const http = axios.create({
   headers: { 'User-Agent': CFG.userAgent, Accept: 'application/json' },
 });
 
+const PLUGIN_VERSION = 'v2-deezer-match';
+console.log(`[play] plugin file loaded (${PLUGIN_VERSION})`);
+
 const cooldowns = new Map();
 
 /* ------------------------------------------------------------------ */
@@ -420,7 +423,7 @@ function buildCard({ requested, track, audio, statusLine }) {
     audio ? `🌐 *Source:* ${audio.source}` : null,
     audio ? `📜 *Licence:* ${audio.licence}` : null,
     '',
-    '╰━━━━━━━━━━━━━━━━━━━━╯',
+    `╰━━━━━ ${PLUGIN_VERSION} ━━━━━╯`,
   ]
     .filter((l) => l !== null)
     .join('\n');
@@ -581,7 +584,4 @@ export default {
           err?.code === 'ECONNABORTED'
             ? 'Download timed out'
             : /maxContentLength|exceeds/i.test(String(err?.message))
-              ? `File larger than ${formatBytes(CFG.maxBytes)}`
-              : 'Download failed';
-        console.error('[play] download error:', err?.message);
-        awa
+              ? `File larger than ${formatBytes(CFG.maxByte
