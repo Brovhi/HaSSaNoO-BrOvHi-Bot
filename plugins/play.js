@@ -1,4 +1,6 @@
-import axios from 'axios';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const yt = require('chama-yt-scraper');
 
 export default {
     name: 'play',
@@ -14,70 +16,31 @@ export default {
 
             await reply(`⏳ Processing "${query}"...`);
 
-            let ytUrl = null;
-            let title = 'YouTube Audio';
-            const apiKey = process.env.YOUTUBE_API_KEY;
+            // 🟢 Direct scrape from YouTube (No third-party API)
+            const result = await yt.download(query);
 
-            // 🛡️ 1. Search
-            if (query.includes('youtube.com') || query.includes('youtu.be')) {
-                ytUrl = query.split(' ').find(w => w.includes('http'));
-            } else if (apiKey) {
-                await reply(`🔍 Searching YouTube API for "${query}"...`);
-                try {
-                    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&maxResults=1&q=${encodeURIComponent(query)}&type=video&key=${apiKey}`;
-                    const searchRes = await axios.get(searchUrl);
-                    if (searchRes.data.items && searchRes.data.items.length > 0) {
-                        const video = searchRes.data.items[0];
-                        ytUrl = `https://www.youtube.com/watch?v=${video.id.videoId}`;
-                        title = video.snippet.title;
-                    }
-                } catch (e) { console.log('[Play] YouTube API failed, using fallback'); }
-            } 
-            
-            if (!ytUrl) {
-                await reply(`🔍 Searching YouTube (Fallback)...`);
-                const yts = (await import('yt-search')).default;
-                const search = await yts(query);
-                if (!search.videos || search.videos.length === 0) throw new Error('Song not found.');
-                ytUrl = search.videos[0].url;
-                title = search.videos[0].title;
+            if (!result || !result.status || !result.data || !result.data.downloads) {
+                throw new Error('Could not extract audio link. The video might be restricted.');
             }
 
+            // Find the audio format
+            const audioFormat = result.data.downloads.find(d => d.format === 'mp3' || d.format === 'm4a');
+            
+            if (!audioFormat || !audioFormat.url) {
+                throw new Error('No audio stream found for this video.');
+            }
+
+            const title = result.data.title || 'YouTube Audio';
             await reply(`⬇️ Downloading: ${title}...`);
 
-            let audioUrl = null;
-
-            // 🟢 API 1: Siputzx (Most stable)
-            try {
-                const res = await axios.get(`https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                if (res.data?.status && res.data?.data?.url) {
-                    audioUrl = res.data.data.url;
-                }
-            } catch (e) { console.log('[Play] Siputzx API failed'); }
-
-            // 🟢 API 2: Nexoracle Fallback
-            if (!audioUrl) {
-                try {
-                    const res = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res.data?.status && (res.data?.result?.url || res.data?.result?.dlink)) {
-                        audioUrl = res.data.result.url || res.data.result.dlink;
-                    }
-                } catch (e) { console.log('[Play] Nexoracle API failed'); }
-            }
-
-            if (!audioUrl) throw new Error('Download servers are busy. Try again in a minute.');
-
-            // 🧹 Clean the URL to avoid "unescaped characters" error
-            audioUrl = encodeURI(audioUrl.trim());
-
-            // 📥 2. Download using native fetch (Better URL handling than axios)
-            const audioRes = await fetch(audioUrl, {
+            // 📥 Download audio buffer
+            const audioRes = await fetch(audioFormat.url, {
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
                 }
             });
 
-            if (!audioRes.ok) throw new Error('Failed to download audio file from server.');
+            if (!audioRes.ok) throw new Error('Failed to download audio file.');
 
             const buffer = Buffer.from(await audioRes.arrayBuffer());
 
