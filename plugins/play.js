@@ -1,502 +1,545 @@
-import axios from "axios";
-
-const LOGO_URL = "https://i.ibb.co/YFmK0nbk/ERFAN-MD.jpg";
-const BOT_NAME = "HaSSaN BrOvHi MD Bot";
-const DEFAULT_MAX_BYTES = 25 * 1024 * 1024; // 25 MB safe WhatsApp audio cap
-const DEFAULT_TIMEOUT_MS = 20000;
-const MIN_CONFIDENCE_SCORE = 0.42;
-
 /**
- * Normalizes strings for fuzzy token and phrase matching.
- * @param {string} str
- * @returns {string}
+ * plugins/play.js
+ * HaSSaN BrOvHi MD Bot — licensed music downloader
+ * ----------------------------------------------------------------------------
+ * Commands : .play <song name>   |   .play <artist name>
+ * Runtime  : Node.js 20+ · ES Modules · axios · baileys (Baileys socket)
+ *
+ * What it does
+ *   1. Searches three *public / licensed* catalogues in parallel:
+ *        • Jamendo API v3   -> full-length CC-licensed tracks (real download)
+ *        • Deezer public API -> commercial catalogue metadata + 30s preview
+ *        • Apple iTunes API  -> commercial catalogue metadata + 30s preview
+ *   2. Scores every result against the request (title + artist similarity)
+ *      and only proceeds when the match is confident.
+ *   3. Sends the logo card (music information card) FIRST, then the audio.
+ *
+ * Honesty / licensing contract
+ *   • A full download is only ever performed when the source itself grants it
+ *     (Jamendo: `audiodownload_allowed === true` + non-empty `audiodownload`).
+ *   • Commercial label releases (Alan Walker, etc.) are NOT downloadable for
+ *     free. For those the plugin delivers the official 30-second preview that
+ *     the rights holders publish through Deezer / Apple, clearly labelled as a
+ *     preview, and tells the user where to licence the full track.
+ *   • The plugin never rips YouTube and never substitutes an unrelated song.
+ *     If nothing scores high enough it lists alternatives and sends no audio.
+ *
+ * Commands bundled in this single file
+ *   .play / .song / .music / .mp3 / .audio / .dl   full pipeline (card + audio)
+ *   .lyrics                                        lyrics search + delivery
+ *   .video                                        official music-video preview
+ *   .search / .find                                catalogue search, no download
+ *   .info / .track                                full track details, no download
+ *   .playhelp / .musichelp                         in-chat command menu
+ * ----------------------------------------------------------------------------
  */
-function normalizeText(str = "") {
-  return String(str)
+
+import axios from 'axios';
+
+/* ══════════════════════════════ 1. CONSTANTS ══════════════════════════════ */
+
+const BRAND = 'HaSSaN BrOvHi MD BOT';
+const DEFAULT_LOGO = 'https://i.ibb.co/YFmK0nbk/ERFAN-MD.jpg';
+
+const JAMENDO_ENDPOINT = 'https://api.jamendo.com/v3.0/tracks';
+const DEEZER_BASE = 'https://api.deezer.com';
+const ITUNES_ENDPOINT = 'https://itunes.apple.com/search';
+const LYRICS_ENDPOINT = 'https://api.lyrics.ovh/v1';
+const USER_AGENT = 'HaSSaN-BrOvHi-MD-Bot/1.0 (Node20; axios)';
+
+/** Words that carry no matching signal (removed before comparing strings). */
+const NOISE = new Set([
+  'official', 'video', 'videoclip', 'clip', 'audio', 'lyric', 'lyrics',
+  'visualizer', 'mv', 'm', 'v', 'hd', 'hq', '4k', 'explicit', 'clean',
+  'version', 'feat', 'ft', 'featuring', 'prod', 'by', 'the', 'a', 'an',
+  'song', 'music', 'full', 'new', 'latest',
+]);
+
+/** Variant markers: an unrelated karaoke/tribute take must never be sent. */
+const JUNK_MARKERS = [
+  'karaoke', 'tribute', 'made famous', 'in the style of', 'cover version',
+  'backing track', 'instrumental version', 'acapella', 'a cappella',
+  '8d audio', 'sped up', 'slowed', 'nightcore', 'reverb', 'bass boosted',
+];
+
+/* ══════════════════════════════ 2. CONFIG ═════════════════════════════════ */
+
+const positiveNumber = (value, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+/** All credentials and limits come from environment variables (Heroku vars). */
+function getConfig() {
+  return {
+    jamendoClientId: String(process.env.JAMENDO_CLIENT_ID || '').trim(),
+    logoUrl: String(process.env.PLAY_LOGO_URL || DEFAULT_LOGO).trim(),
+    timeoutMs: positiveNumber(process.env.PLAY_TIMEOUT_MS, 15000),
+    maxBytes: Math.round(positiveNumber(process.env.MAX_AUDIO_MB, 16) * 1024 * 1024),
+    maxTrackSeconds: positiveNumber(process.env.MAX_TRACK_SECONDS, 900),
+    matchThreshold: Math.min(
+      0.95,
+      Math.max(0.35, positiveNumber(process.env.PLAY_MATCH_THRESHOLD, 0.60)),
+    ),
+    allowPreviews:
+      String(process.env.PLAY_ALLOW_PREVIEWS ?? 'true').toLowerCase() !== 'false',
+    maxAlternatives: 5,
+    maxVideoBytes: Math.round(positiveNumber(process.env.MAX_VIDEO_MB, 16) * 1024 * 1024),
+    allowVideo:
+      String(process.env.PLAY_ALLOW_VIDEO ?? 'true').toLowerCase() !== 'false',
+    lyricsMaxChars: Math.round(positiveNumber(process.env.MAX_LYRICS_CHARS, 4000)),
+  };
+}
+
+function makeHttp(cfg) {
+  return axios.create({
+    timeout: cfg.timeoutMs,
+    maxRedirects: 5,
+    headers: {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/json, audio/*, */*',
+    },
+  });
+}
+
+/* ═════════════════════ 3. STRING NORMALISATION / SIMILARITY ═══════════════ */
+
+function normalizeText(input) {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')      // strip diacritics
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/&/g, ' and ')
+    .replace(/\((?:[^)]*)\)|\[[^\]]*\]/g, ' ')   // (Remix) [Official Video]
+    .replace(/\b(?:feat|ft|featuring)\.?\s+.*$/g, ' ')
+    .replace(/[^a-z0-9\u0400-\u04ff\u0600-\u06ff\u3040-\u30ff\uac00-\ud7af\s]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
-/**
- * Formats seconds into mm:ss.
- * @param {number} seconds
- * @returns {string}
- */
-function formatDuration(seconds) {
-  const sec = Number(seconds);
-  if (!Number.isFinite(sec) || sec <= 0) return "Unknown";
-  const total = Math.floor(sec);
-  const mins = Math.floor(total / 60);
-  const rem = total % 60;
-  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+function tokenSet(text) {
+  const out = new Set();
+  normalizeText(text)
+    .split(' ')
+    .filter((t) => t.length > 1 && !NOISE.has(t))
+    .forEach((t) => out.add(t));
+  return out;
 }
 
-/**
- * Formats byte count into human-readable megabytes.
- * @param {number} bytes
- * @returns {string}
- */
-function formatSizeMB(bytes) {
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+/** Prefer an mp3 preview (WhatsApp-native) over an m4a one on an exact tie. */
+const SOURCE_PRIORITY = { Deezer: 0.02, Jamendo: 0.01, 'Apple iTunes': 0 };
+
+/** Fraction of `a`'s tokens that also appear in `b` (subset test at 1.0). */
+function containment(a, b) {
+  const A = tokenSet(a);
+  const B = tokenSet(b);
+  if (!A.size) return 0;
+  let hit = 0;
+  for (const t of A) if (B.has(t)) hit += 1;
+  return hit / A.size;
 }
 
-/**
- * Computes a relevance score between 0 and 1 for a candidate track against the query.
- * @param {string} query
- * @param {{ title: string, artist: string }} track
- * @returns {number}
- */
-function scoreMatch(query, track) {
-  const normQuery = normalizeText(query);
-  const normTitle = normalizeText(track.title);
-  const normArtist = normalizeText(track.artist);
-  const combined = `${normTitle} ${normArtist}`.trim();
+function dice(a, b) {
+  const A = tokenSet(a);
+  const B = tokenSet(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const t of A) if (B.has(t)) hit += 1;
+  return (2 * hit) / (A.size + B.size);
+}
 
-  if (!normQuery || !combined) return 0;
-
-  let score = 0;
-
-  if (normTitle === normQuery || normArtist === normQuery) {
-    score += 0.65;
-  } else if (normTitle.includes(normQuery) || normArtist.includes(normQuery)) {
-    score += 0.45;
-  } else if (combined.includes(normQuery)) {
-    score += 0.35;
-  }
-
-  const queryTokens = normQuery.split(" ").filter((t) => t.length > 1);
-  if (queryTokens.length > 0) {
-    const targetTokens = new Set(combined.split(" ").filter(Boolean));
-    let matched = 0;
-    for (const token of queryTokens) {
-      if (targetTokens.has(token)) matched += 1;
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      cur[j] = Math.min(
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
     }
-    score += (matched / queryTokens.length) * 0.45;
+    prev = cur;
   }
-
-  return Math.min(1, Number(score.toFixed(3)));
+  return prev[b.length];
 }
 
-/**
- * Queries Jamendo v3 API for tracks with explicit download permission and licence info.
- * @param {string} query
- * @param {string} clientId
- * @param {number} timeoutMs
- * @returns {Promise<Array<object>>}
- */
-async function searchJamendo(query, clientId, timeoutMs) {
-  if (!clientId) return [];
-
-  try {
-    const { data } = await axios.get("https://api.jamendo.com/v3.0/tracks/", {
-      params: {
-        client_id: clientId,
-        format: "json",
-        limit: 8,
-        search: query,
-        audioformat: "mp32",
-        audiodlformat: "mp32",
-        include: "licenses"
-      },
-      timeout: timeoutMs
-    });
-
-    const results = Array.isArray(data?.results) ? data.results : [];
-    const candidates = [];
-
-    for (const item of results) {
-      const downloadAllowed = Boolean(item.audiodownload_allowed);
-      const downloadUrl = item.audiodownload || item.audio || "";
-      if (!downloadAllowed || !downloadUrl) continue;
-
-      const licence =
-        item.license_ccurl ||
-        item.license ||
-        "Creative Commons (check track terms)";
-
-      candidates.push({
-        id: `jamendo:${item.id}`,
-        title: item.name || "Untitled Track",
-        artist: item.artist_name || "Unknown Artist",
-        durationSec: Number(item.duration) || 0,
-        downloadUrl,
-        downloadAllowed: true,
-        source: "Jamendo API",
-        licence,
-        mimetype: "audio/mpeg",
-        fileExt: "mp3"
-      });
-    }
-
-    return candidates;
-  } catch (err) {
-    console.error("[play.js] Jamendo search error:", err.message);
-    return [];
-  }
+function levSim(a, b) {
+  const x = normalizeText(a);
+  const y = normalizeText(b);
+  if (!x || !y) return 0;
+  const max = Math.max(x.length, y.length);
+  return max ? Math.max(0, 1 - levenshtein(x, y) / max) : 0;
 }
 
-/**
- * Discovers an active Audius API host and searches tracks with stream/download access.
- * @param {string} query
- * @param {string} apiKey
- * @param {number} timeoutMs
- * @returns {Promise<Array<object>>}
- */
-async function searchAudius(query, apiKey, timeoutMs) {
-  try {
-    let host = "https://discoveryprovider.audius.co";
-    try {
-      const hostRes = await axios.get("https://api.audius.co", {
-        timeout: Math.min(timeoutMs, 8000)
-      });
-      if (Array.isArray(hostRes.data?.data) && hostRes.data.data.length > 0) {
-        host = hostRes.data.data[0].replace(/\/+$/, "");
-      }
-    } catch {
-      // Fallback to default Audius discovery host
-    }
+/** How well a candidate TITLE answers the query. */
+function titleScore(title, query) {
+  const cont = containment(title, query);      // query contains the whole title
+  const d = dice(title, query);
+  const l = levSim(title, query);
+  return Math.max(cont, 0.55 * d + 0.45 * l);
+}
 
-    const params = {
-      query,
-      app_name: "HaSSaN_BrOvHi_MD_Bot"
+/** How well a candidate ARTIST answers the query. */
+function artistScore(artist, query) {
+  const cont = containment(artist, query);
+  const d = dice(artist, query);
+  const l = levSim(artist, query);
+  return Math.max(cont, 0.6 * d + 0.4 * l);
+}
+
+function looksLikeJunk(text) {
+  const hay = normalizeText(text);
+  if (!hay) return false;
+  return JUNK_MARKERS.some((marker) => {
+    const needle = normalizeText(marker);
+    return needle && hay.includes(needle);
+  });
+}
+
+/* ═══════════════════════════ 4. CATALOGUE SOURCES ═════════════════════════ */
+
+/** Jamendo — Creative Commons catalogue, real full-length downloads. */
+async function searchJamendo(query, cfg, http) {
+  if (!cfg.jamendoClientId) return [];
+  const { data } = await http.get(JAMENDO_ENDPOINT, {
+    params: {
+      client_id: cfg.jamendoClientId,
+      format: 'json',
+      limit: 20,
+      search: query,
+      audioformat: 'mp32',        // VBR mp3, the best quality Jamendo serves
+      include: 'licenses',        // -> license_ccurl
+      imagesize: 300,
+    },
+  });
+  const rows = Array.isArray(data?.results) ? data.results : [];
+  return rows.map((t) => {
+    const downloadable = t.audiodownload_allowed === true && Boolean(t.audiodownload);
+    return {
+      source: 'Jamendo',
+      sourceId: String(t.id || ''),
+      sourceUrl: t.shareurl || t.shorturl || 'https://www.jamendo.com',
+      title: t.name || '',
+      artist: t.artist_name || '',
+      duration: Number(t.duration) || 0,
+      fullUrl: downloadable ? t.audiodownload : '',
+      previewUrl: downloadable ? '' : t.audio || '',
+      downloadAllowed: downloadable,
+      kind: downloadable ? 'full' : 'stream',
+      album: t.album_name || '',
+      cover: t.album_image || t.image || '',
+      licence: t.license_ccurl
+        ? `Creative Commons — ${t.license_ccurl}`
+        : 'Creative Commons (see Jamendo track page)',
+      popularity: 0,
+      readable: true,
     };
-    if (apiKey) {
-      params.api_key = apiKey;
-    }
-
-    const { data } = await axios.get(`${host}/v1/tracks/search`, {
-      params,
-      timeout: timeoutMs
-    });
-
-    const tracks = Array.isArray(data?.data) ? data.data : [];
-    const candidates = [];
-
-    for (const track of tracks.slice(0, 8)) {
-      if (!track?.id || !track?.title) continue;
-
-      const isStreamable = track.is_streamable !== false;
-      const isDownloadable = Boolean(track.downloadable);
-      if (!isStreamable && !isDownloadable) continue;
-
-      const streamParams = new URLSearchParams({
-        app_name: "HaSSaN_BrOvHi_MD_Bot"
-      });
-      if (apiKey) {
-        streamParams.set("api_key", apiKey);
-      }
-
-      const streamUrl = `${host}/v1/tracks/${track.id}/stream?${streamParams.toString()}`;
-      const licenceText =
-        track.license ||
-        (isDownloadable
-          ? "Audius Artist Download Enabled"
-          : "Audius Stream / Open Audio Protocol");
-
-      candidates.push({
-        id: `audius:${track.id}`,
-        title: track.title,
-        artist: track.user?.name || track.user?.handle || "Unknown Artist",
-        durationSec: Number(track.duration) || 0,
-        downloadUrl: streamUrl,
-        downloadAllowed: true,
-        source: "Audius API",
-        licence: licenceText,
-        mimetype: "audio/mpeg",
-        fileExt: "mp3"
-      });
-    }
-
-    return candidates;
-  } catch (err) {
-    console.error("[play.js] Audius search error:", err.message);
-    return [];
-  }
+  });
 }
 
-/**
- * Downloads audio binary data while enforcing a strict maximum byte limit.
- * @param {string} url
- * @param {number} maxBytes
- * @param {number} timeoutMs
- * @returns {Promise<{ buffer: Buffer, size: number }>}
- */
-async function downloadAudioWithLimit(url, maxBytes, timeoutMs) {
-  const response = await axios.get(url, {
-    responseType: "arraybuffer",
-    maxContentLength: maxBytes,
-    maxBodyLength: maxBytes,
-    timeout: timeoutMs,
-    headers: {
-      "User-Agent": `${BOT_NAME}/1.0 (Node.js 20; WhatsApp Music Plugin)`
+function mapDeezerTrack(t) {
+  return {
+    source: 'Deezer',
+    sourceId: String(t?.id || ''),
+    sourceUrl: t?.link || (t?.id ? `https://www.deezer.com/track/${t.id}` : ''),
+    title: t?.title || '',
+    artist: t?.artist?.name || '',
+    duration: Number(t?.duration) || 0,
+    fullUrl: '',
+    previewUrl: t?.preview || '',
+    downloadAllowed: false,
+    kind: 'preview',
+    album: t?.album?.title || '',
+    explicit: t?.explicit_lyrics === true,
+    cover: t?.album?.cover_big || t?.album?.cover_medium || '',
+    licence: 'Deezer 30-second official preview — full track is licensed, not downloadable',
+    popularity: Number(t?.rank) || 0,
+    readable: t?.readable !== false,
+  };
+}
+
+/** Deezer — commercial catalogue search (metadata + 30s official preview). */
+async function searchDeezer(query, cfg, http) {
+  const { data } = await http.get(`${DEEZER_BASE}/search`, {
+    params: { q: query, limit: 25 },
+  });
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  return rows.map(mapDeezerTrack);
+}
+
+/** Deezer — resolve "artist only" queries to that artist's most popular tracks. */
+async function searchDeezerArtist(query, cfg, http) {
+  let artists = [];
+  try {
+    const { data } = await http.get(`${DEEZER_BASE}/search/artist`, {
+      params: { q: query, limit: 5 },
+    });
+    artists = Array.isArray(data?.data) ? data.data : [];
+  } catch {
+    const { data } = await http.get(`${DEEZER_BASE}/search`, {
+      params: { q: query, type: 'artist', limit: 5 },
+    });
+    artists = Array.isArray(data?.data) ? data.data : [];
+  }
+  if (!artists.length) return [];
+  const best = artists
+    .slice()
+    .sort((a, b) => (Number(b?.nb_fan) || 0) - (Number(a?.nb_fan) || 0))[0];
+  if (!best?.id) return [];
+  const { data: top } = await http.get(`${DEEZER_BASE}/artist/${best.id}/top`, {
+    params: { limit: 6 },
+  });
+  const rows = Array.isArray(top?.data) ? top.data : [];
+  return rows.map((t) => ({
+    ...mapDeezerTrack(t),
+    artist: t?.artist?.name || best.name || '',
+  }));
+}
+
+/** Apple iTunes Search API — commercial catalogue search + 30s preview. */
+async function searchItunes(query, cfg, http) {
+  const { data } = await http.get(ITUNES_ENDPOINT, {
+    params: { term: query, media: 'music', entity: 'song', limit: 25 },
+  });
+  const rows = Array.isArray(data?.results) ? data.results : [];
+  return rows
+    .filter((r) => r && (r.kind === 'song' || r.trackName))
+    .map((r) => ({
+      source: 'Apple iTunes',
+      sourceId: String(r.trackId || ''),
+      sourceUrl: r.trackViewUrl || '',
+      title: r.trackName || '',
+      artist: r.artistName || '',
+      duration: r.trackTimeMillis ? Math.round(Number(r.trackTimeMillis) / 1000) : 0,
+      fullUrl: '',
+      previewUrl: r.previewUrl || '',
+      downloadAllowed: false,
+      kind: 'preview',
+      album: r.collectionName || '',
+      explicit: r.trackExplicitness === 'explicit',
+      cover: String(r.artworkUrl100 || '').replace('100x100', '300x300'),
+      licence: 'Apple iTunes 30-second official preview — full track is licensed, not downloadable',
+      popularity: 0,
+      readable: true,
+    }));
+}
+
+/** Run every source that can answer, ignore individual failures. */
+async function collectCandidates(query, cfg, http) {
+  const jobs = [
+    searchJamendo(query, cfg, http).catch(() => []),
+    searchDeezer(query, cfg, http).catch(() => []),
+    searchDeezerArtist(query, cfg, http).catch(() => []),
+    searchItunes(query, cfg, http).catch(() => []),
+  ];
+  const groups = await Promise.all(jobs);
+  const seen = new Set();
+  const all = [];
+  for (const group of groups) {
+    for (let idx = 0; idx < group.length; idx += 1) {
+      const cand = group[idx];
+      cand.rank = idx;              // the source's own relevance order
+      if (!cand.title || !cand.artist) continue;
+      if (cand.kind === 'preview' && !cand.previewUrl) continue;
+      if (cand.kind === 'stream' && !cand.previewUrl) continue;
+      const key = `${normalizeText(cand.title)}|${normalizeText(cand.artist)}`;
+      if (seen.has(key)) {
+        // keep the richer/licensed copy of a duplicate
+        const existing = all.find((x) => `${normalizeText(x.title)}|${normalizeText(x.artist)}` === key);
+        if (existing && !existing.downloadAllowed && cand.downloadAllowed) {
+          Object.assign(existing, cand);
+        }
+        continue;
+      }
+      seen.add(key);
+      all.push(cand);
     }
+  }
+  return all;
+}
+
+/* ═════════════════════════════ 5. MATCH SCORING ═══════════════════════════ */
+
+function rankCandidates(candidates, query, cfg) {
+  const scored = candidates.map((cand) => {
+    const t = titleScore(cand.title, query);
+    const a = artistScore(cand.artist, query);
+    const junk = looksLikeJunk(`${cand.title} ${cand.artist}`) && !looksLikeJunk(query);
+    const artistIntent = a >= 0.80 && t < 0.60;
+
+    // Song request: title dominates. Artist request: artist name dominates and
+    // popularity decides which track of that artist is the signature one.
+    let base = artistIntent
+      ? 0.30 * t + 0.70 * a
+      : 0.65 * t + 0.35 * a;
+
+    // Tie-breaks between identical titles, so "Faded" lands on the hit rather
+    // than an obscure same-name track:
+    //  • popularity  — Deezer's real `rank`, only when the query names an artist
+    //  • relevance   — the search engine's own ordering (hits rank first)
+    const prominence = artistIntent
+      ? Math.min(0.10, Math.log10(1 + (cand.popularity || 0)) / 55)
+      : Math.max(0, 0.05 - 0.004 * (Number(cand.rank) || 0));
+    let total = base + prominence + (SOURCE_PRIORITY[cand.source] || 0);
+    if (cand.downloadAllowed) total += 0.06;                 // prefer licensed full audio
+    if (junk) total *= 0.30;                                 // karaoke / tribute -> out
+
+    return { cand, titleMatch: t, artistMatch: a, artistIntent, junk, total };
   });
 
+  return scored
+    .filter((s) => s.total > 0.05)
+    .sort((x, y) => y.total - x.total);
+}
+
+function decideRank(scored, cfg) {
+  if (!scored.length) return { best: null, confident: false, artistMode: false };
+  const best = scored[0];
+  const artistMode = best.artistIntent && best.artistMatch >= 0.80;
+  const confident = artistMode
+    ? best.artistMatch >= 0.80 && !best.junk
+    : best.titleMatch >= 0.60 && best.total >= cfg.matchThreshold && !best.junk;
+  return { best, confident, artistMode };
+}
+
+/* ═════════════════════════════ 6. AUDIO DOWNLOAD ═══════════════════════════ */
+
+function humanBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function mimeFromHeaders(contentType, url) {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  // Video must be classified BEFORE the mp4/aac family check below.
+  if (ct.startsWith('video/')) return ct === 'video/quicktime' ? 'video/mp4' : ct;
+  // Apple serves m4a previews as audio/x-m4p, audio/mp4 or audio/aac — one family.
+  if (/m4[abp]|mp4|aac/.test(ct)) return 'audio/mp4';
+  if (ct.startsWith('audio/')) return ct;
+  const clean = String(url || '').toLowerCase().split('?')[0];
+  if (/\.(m4a|mp4|aac)$/.test(clean)) return 'audio/mp4';
+  if (clean.endsWith('.ogg') || clean.endsWith('.opus')) return 'audio/ogg';
+  if (clean.endsWith('.flac')) return 'audio/flac';
+  if (clean.endsWith('.wav')) return 'audio/wav';
+  return 'audio/mpeg';
+}
+
+function extensionFor(mimetype) {
+  if (String(mimetype).startsWith('video/')) return 'mp4';
+  if (mimetype === 'audio/mp4') return 'm4a';
+  if (mimetype === 'audio/ogg') return 'ogg';
+  if (mimetype === 'audio/flac') return 'flac';
+  if (mimetype === 'audio/wav') return 'wav';
+  return 'mp3';
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!total) return 'unknown';
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return `${h ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Download audio with a hard byte cap.
+ * 1) HEAD for Content-Length (cheap rejection of oversized files)
+ * 2) streamed GET bounded by maxContentLength / maxBodyLength
+ * 3) post-check the real buffer length
+ */
+async function downloadAudio(url, cfg, http, capBytes = cfg.maxBytes) {
+  if (!url || !/^https?:\/\//i.test(url)) {
+    const err = new Error('No downloadable audio URL was provided by the source.');
+    err.code = 'ENOURL';
+    throw err;
+  }
+
+  try {
+    const head = await http.head(url, {
+      timeout: cfg.timeoutMs,
+      validateStatus: () => true,
+    });
+    const declared = Number(head?.headers?.['content-length']);
+    if (Number.isFinite(declared) && declared > capBytes) {
+      const err = new Error(
+        `File is ${humanBytes(declared)}, above the ${humanBytes(capBytes)} limit.`,
+      );
+      err.code = 'EOVERFLOW';
+      throw err;
+    }
+  } catch (error) {
+    if (error.code === 'EOVERFLOW') throw error;
+    // HEAD is often blocked by CDNs — continue with the bounded GET.
+  }
+
+  let response;
+  try {
+    response = await http.get(url, {
+      responseType: 'arraybuffer',
+      timeout: Math.max(cfg.timeoutMs * 2, 30000),
+      maxContentLength: capBytes,
+      maxBodyLength: capBytes,
+      maxRedirects: 5,
+      validateStatus: (s) => s >= 200 && s < 300,
+    });
+  } catch (error) {
+    if (/maxContentLength|maxBodyLength/i.test(String(error?.message || ''))) {
+      const err = new Error(`File exceeds the ${humanBytes(capBytes)} limit.`);
+      err.code = 'EOVERFLOW';
+      throw err;
+    }
+    const err = new Error(`Audio download failed: ${error?.message || 'network error'}`);
+    err.code = 'EDOWNLOAD';
+    throw err;
+  }
+
   const buffer = Buffer.from(response.data);
-  if (!buffer || buffer.length < 1024) {
-    throw new Error("Downloaded audio payload is empty or corrupted.");
+  if (!buffer.length) {
+    const err = new Error('The source returned an empty audio file.');
+    err.code = 'EEMPTY';
+    throw err;
   }
-  if (buffer.length > maxBytes) {
-    throw new Error(
-      `Audio file (${formatSizeMB(buffer.length)}) exceeds the ${formatSizeMB(maxBytes)} limit.`
-    );
+  if (buffer.length > capBytes) {
+    const err = new Error(`File is ${humanBytes(buffer.length)}, above the limit.`);
+    err.code = 'EOVERFLOW';
+    throw err;
   }
 
-  return { buffer, size: buffer.length };
+  const mimetype = mimeFromHeaders(response.headers?.['content-type'], url);
+  return { buffer, mimetype, extension: extensionFor(mimetype), bytes: buffer.length };
 }
 
-/**
- * Builds the formatted WhatsApp info card caption.
- * @param {object} meta
- * @returns {string}
- */
-function buildInfoCard({
-  requestedQuery,
-  actualTitle,
-  artistName,
-  duration,
-  status,
-  source,
-  licence
-}) {
+/* ════════════════════════════ 7. PRESENTATION ══════════════════════════════ */
+
+function buildCaption({ requested, cand, status, size }) {
+  const lines = [
+    `🎵 *${BRAND}*`,
+    '━━━━━━━━━━━━━━━━━━━━',
+    `🔍 *Requested:* ${requested}`,
+    `🎧 *Title:* ${cand.title}`,
+    `👤 *Artist:* ${cand.artist || 'Unknown'}`,
+    `⏱️ *Duration:* ${formatDuration(cand.duration)}`,
+    `📥 *Download status:* ${status}`,
+  ];
+  if (size) lines.push(`📦 *File size:* ${size}`);
+  lines.push(
+    `🌐 *Source:* ${cand.source}`,
+    `⚖️ *Licence:* ${cand.licence}`,
+    '━━━━━━━━━━━━━━━━━━━━',
+    `🛡️ Powered by *${BRAND}*`,
+  );
+  return lines.join('\n');
+}
+
+function previewNote(cand) {
   return [
-    `╔══════════════════════════════╗`,
-    `   🎵 *${BOT_NAME} — MUSIC PLAYER*`,
-    `╚══════════════════════════════╝`,
-    ``,
-    `• *Requested Song:* ${requestedQuery}`,
-    `• *Actual Title:* ${actualTitle}`,
-    `• *Artist:* ${artistName}`,
-    `• *Duration:* ${duration}`,
-    `• *Status:* ${status}`,
-    `• *Source:* ${source}`,
-    `• *Licence:* ${licence}`,
-    ``,
-    `_Only tracks with verified download/stream permissions are delivered._`
-  ].join("\n");
-}
-
-/**
- * Extracts text arguments from plugin invocation arguments.
- * Supports common dynamic plugin loader signatures: run(sock, m, args) or run({ sock, m, args, text }).
- * @param {...any} invocationArgs
- * @returns {{ sock: any, chatId: string, quotedMsg: any, query: string }}
- */
-function parseInvocation(...invocationArgs) {
-  let sock = null;
-  let m = null;
-  let query = "";
-
-  if (
-    invocationArgs.length === 1 &&
-    invocationArgs[0] &&
-    typeof invocationArgs[0] === "object" &&
-    invocationArgs[0].sock
-  ) {
-    const ctx = invocationArgs[0];
-    sock = ctx.sock;
-    m = ctx.m || ctx.msg || null;
-    if (typeof ctx.text === "string" && ctx.text.trim()) {
-      query = ctx.text.trim();
-    } else if (Array.isArray(ctx.args)) {
-      query = ctx.args.join(" ").trim();
-    } else if (typeof ctx.args === "string") {
-      query = ctx.args.trim();
-    }
-  } else {
-    sock = invocationArgs[0] || null;
-    m = invocationArgs[1] || null;
-    const rawArgs = invocationArgs[2];
-    if (Array.isArray(rawArgs)) {
-      query = rawArgs.join(" ").trim();
-    } else if (typeof rawArgs === "string") {
-      query = rawArgs.trim();
-    }
-  }
-
-  if (!query && m) {
-    const body =
-      m.message?.conversation ||
-      m.message?.extendedTextMessage?.text ||
-      m.body ||
-      "";
-    query = String(body).replace(/^[./!#]?play\b/i, "").trim();
-  }
-
-  const chatId = m?.key?.remoteJid || m?.chat || m?.from || "";
-  return { sock, chatId, quotedMsg: m, query };
-}
-
-export default {
-  name: "play",
-  category: "music",
-  description:
-    "Searches licensed and open-permission music catalogues, displays a track info card, and sends the audio file.",
-  aliases: ["song", "music"],
-  usage: ".play <song name or artist name>",
-
-  async run(...invocationArgs) {
-    const { sock, chatId, quotedMsg, query } = parseInvocation(...invocationArgs);
-
-    if (!sock || !chatId) {
-      throw new Error("Missing Baileys socket instance or target chat JID.");
-    }
-
-    const sendReply = async (content) => {
-      return sock.sendMessage(chatId, content, quotedMsg ? { quoted: quotedMsg } : undefined);
-    };
-
-    if (!query) {
-      await sendReply({
-        text: [
-          `❌ *Please provide a song or artist name.*`,
-          `Usage: *${this.usage}*`,
-          `Example: *.play Alan Walker* or *.play Fade*`
-        ].join("\n")
-      });
-      return;
-    }
-
-    const jamendoClientId = (process.env.JAMENDO_CLIENT_ID || "").trim();
-    const audiusApiKey = (process.env.AUDIUS_API_KEY || "").trim();
-    const maxMb = Number(process.env.PLAY_MAX_FILE_MB);
-    const maxBytes =
-      Number.isFinite(maxMb) && maxMb > 0
-        ? Math.floor(maxMb * 1024 * 1024)
-        : DEFAULT_MAX_BYTES;
-    const timeoutMs =
-      Number(process.env.PLAY_TIMEOUT_MS) > 0
-        ? Number(process.env.PLAY_TIMEOUT_MS)
-        : DEFAULT_TIMEOUT_MS;
-
-    if (!jamendoClientId && !audiusApiKey) {
-      // Audius read/stream works without a key, while Jamendo requires JAMENDO_CLIENT_ID.
-      // Proceed with Audius and warn only if both return empty.
-    }
-
-    let statusMsg = null;
-    try {
-      statusMsg = await sendReply({
-        text: `🔍 Searching licensed music catalogues for *"${query}"*...`
-      });
-    } catch {
-      // Non-fatal if status message cannot be sent
-    }
-
-    const [jamendoTracks, audiusTracks] = await Promise.all([
-      searchJamendo(query, jamendoClientId, timeoutMs),
-      searchAudius(query, audiusApiKey, timeoutMs)
-    ]);
-
-    const combinedCandidates = [...jamendoTracks, ...audiusTracks]
-      .map((track) => ({
-        ...track,
-        confidence: scoreMatch(query, track)
-      }))
-      .sort((a, b) => b.confidence - a.confidence);
-
-    if (combinedCandidates.length === 0) {
-      await sendReply({
-        text: [
-          `⚠️ *No downloadable or licensed track found for "${query}".*`,
-          `• Tip: Set *JAMENDO_CLIENT_ID* in Heroku Config Vars for broader Creative Commons track coverage.`,
-          `• No unrelated tracks were sent.`
-        ].join("\n")
-      });
-      return;
-    }
-
-    const bestMatch = combinedCandidates[0];
-    const alternatives = combinedCandidates.slice(1, 5);
-
-    if (bestMatch.confidence < MIN_CONFIDENCE_SCORE) {
-      const altLines = alternatives.map(
-        (item, idx) =>
-          `${idx + 1}. *${item.title}* — ${item.artist} (${formatDuration(item.durationSec)}) [${item.source}]`
-      );
-
-      await sendReply({
-        text: [
-          `⚠️ *No confident match found for "${query}".*`,
-          `To avoid sending an unrelated song, I did not auto-download a low-confidence result.`,
-          ``,
-          altLines.length > 0 ? `*Closest Alternative Matches:*` : `*No close alternatives available.*`,
-          ...altLines,
-          ``,
-          `Try running *.play <exact song title>* or *.play <artist name>*.`
-        ].join("\n")
-      });
-      return;
-    }
-
-    const durationFormatted = formatDuration(bestMatch.durationSec);
-
-    // Step 1: Send the logo card first
-    const pendingCard = buildInfoCard({
-      requestedQuery: query,
-      actualTitle: bestMatch.title,
-      artistName: bestMatch.artist,
-      duration: durationFormatted,
-      status: "⏳ Downloading permitted audio...",
-      source: bestMatch.source,
-      licence: bestMatch.licence
-    });
-
-    await sendReply({
-      image: { url: LOGO_URL },
-      caption: pendingCard
-    });
-
-    // Step 2: Download and send the actual audio file
-    try {
-      const { buffer, size } = await downloadAudioWithLimit(
-        bestMatch.downloadUrl,
-        maxBytes,
-        timeoutMs
-      );
-
-      const safeFileName = `${bestMatch.artist} - ${bestMatch.title}`
-        .replace(/[\\/:*?"<>|]/g, "")
-        .trim()
-        .slice(0, 80) || "track";
-
-      await sock.sendMessage(
-        chatId,
-        {
-          audio: buffer,
-          mimetype: bestMatch.mimetype,
-          fileName: `${safeFileName}.${bestMatch.fileExt}`,
-          ptt: false
-        },
-        quotedMsg ? { quoted: quotedMsg } : undefined
-      );
-
-      if (statusMsg?.key) {
-        try {
-          await sock.sendMessage(chatId, {
-            text: `✅ *Sent:* *${bestMatch.title}* — *${bestMatch.artist}* (${formatSizeMB(size)})`
-          });
-        } catch {
-          // Ignore optional confirmation failure
-        }
-      }
-    } catch (downloadErr) {
-      const failedCard = buildInfoCard({
-        requestedQuery: query,
-        actualTitle: bestMatch.title,
-        artistName: bestMatch.artist,
-        duration: durationFormatted,
-        status: `❌ Download failed (${downloadErr.message})`,
-        source: bestMatch.source,
-        licence: bestMatch.licence
-      });
-
-      await sendReply({
-        text: failedCard
-      });
-    }
-  }
-};
-        
+    '',
+  
