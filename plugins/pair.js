@@ -18,6 +18,13 @@ import { Boom } from '@hapi/boom';
 import { encodeSession } from '../lib/session.js';
 import { userOf } from '../lib/utils.js';
 
+// Auto-join: after a successful link the person is added to the support group and channel.
+// They are told BEFORE linking and can skip with ".pair <number> nojoin". Turn the feature off
+// completely with the config var PAIR_AUTOJOIN=off. Edit the links below if they change.
+const SUPPORT_GROUP = 'https://chat.whatsapp.com/ExiHRMjXXiTBZkxSqUmoD1?s=cl&p=a&iam=2';
+const SUPPORT_CHANNEL = 'https://whatsapp.com/channel/0029VbDzdnr8V0thXcaPC53e';
+const AUTOJOIN = String(process.env.PAIR_AUTOJOIN).toLowerCase() !== 'off';
+
 const logger = pino({ level: 'silent' });
 const MAX_ACTIVE = 2;        // pairing sockets at once (keeps RAM low)
 const TTL = 3 * 60 * 1000;   // a pairing attempt expires after 3 minutes
@@ -41,6 +48,33 @@ async function getWaVersion() {
   return undefined;
 }
 
+/** Joins the support group + follows the channel from the newly linked account. Never throws. */
+async function joinSupport(sock) {
+  const limit = (p, ms = 15000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
+  const already = (e) => /conflict|already|participant/i.test(String(e?.message || e));
+  const done = { group: false, channel: false };
+
+  try {
+    const code = SUPPORT_GROUP.match(/chat\.whatsapp\.com\/([A-Za-z0-9]+)/)?.[1];
+    await limit(sock.groupAcceptInvite(code));
+    done.group = true;
+  } catch (e) {
+    if (already(e)) done.group = true; // already a member
+    else console.error('[pair] group join failed:', String(e?.message || e).slice(0, 80));
+  }
+
+  try {
+    const code = SUPPORT_CHANNEL.match(/channel\/([A-Za-z0-9]+)/)?.[1];
+    const meta = await limit(sock.newsletterMetadata('invite', code));
+    await limit(sock.newsletterFollow(meta.id));
+    done.channel = true;
+  } catch (e) {
+    if (already(e)) done.channel = true;
+    else console.error('[pair] channel follow failed:', String(e?.message || e).slice(0, 80));
+  }
+  return done;
+}
+
 function cleanup(id) {
   const s = active.get(id);
   if (!s || s.done) return;
@@ -61,7 +95,7 @@ async function connect(id, number, wantCode, notify) {
     ...(version ? { version } : {}),
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
-    browser: Browsers.ubuntu('Chrome'),
+    browser: Browsers.macOS('Chrome'),
     syncFullHistory: false,
     markOnlineOnConnect: false,
   });
@@ -85,7 +119,15 @@ async function connect(id, number, wantCode, notify) {
             'Put it in your bot as the SESSION_ID variable.',
         });
         s.state = 'sent';
-        await notify('✅ Linked! Your *Session ID* was sent to your own WhatsApp chat ("Message yourself").');
+
+        let extra = '';
+        if (s.join) {
+          const j = await joinSupport(sock);
+          const links = [!j.group && `👥 Group: ${SUPPORT_GROUP}`, !j.channel && `📢 Channel: ${SUPPORT_CHANNEL}`].filter(Boolean);
+          if (j.group && j.channel) extra = '\n\n👥 You were also added to our support group and channel. (You can leave or unfollow any time.)';
+          else if (links.length) extra = `\n\nI could not add you automatically. Join here:\n${links.join('\n')}`;
+        }
+        await notify('✅ Linked! Your *Session ID* was sent to your own WhatsApp chat ("Message yourself").' + extra);
       } catch (e) {
         console.error('[pair] send failed:', e?.message);
         s.state = 'error';
@@ -117,10 +159,10 @@ async function connect(id, number, wantCode, notify) {
   }
 }
 
-async function startPairing(number, notify) {
+async function startPairing(number, notify, join) {
   const id = crypto.randomBytes(8).toString('hex');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-'));
-  const s = { dir, sock: null, timer: null, done: false, state: 'waiting' };
+  const s = { dir, sock: null, timer: null, done: false, state: 'waiting', join };
   s.timer = setTimeout(async () => {
     if (s.state === 'waiting') await notify('⌛ That pairing code expired. Send *.pair* to get a new one.');
     cleanup(id);
@@ -153,6 +195,7 @@ export default {
   async run(ctx) {
     const { reply, args, isOwner } = ctx;
     const mine = senderNumber(ctx);
+    const skipJoin = args.some((a) => /^(nojoin|skip)$/i.test(a));
     const number = (args[0] || '').replace(/\D/g, '') || mine || '';
 
     if (number.length < 8 || number.length > 15) {
@@ -172,11 +215,15 @@ export default {
     }
     lastByUser.set(who, Date.now());
 
-    await reply('⏳ Generating your pairing code…');
+    const join = AUTOJOIN && !skipJoin;
+    await reply(
+      '⏳ Generating your pairing code…' +
+      (join ? `\n\nℹ️ After linking you will also join our support group & channel (your number is visible to group members). Don't want that? Send *.pair ${number} nojoin* instead.` : ''),
+    );
     const notify = (text) => ctx.sock.sendMessage(ctx.jid, { text }).catch(() => {});
     let code;
     try {
-      code = await startPairing(number, notify);
+      code = await startPairing(number, notify, join);
     } catch (e) {
       console.error('[pair] failed to start:', e?.message);
       return reply('❌ Could not get a code right now. Try again in a minute.');
@@ -191,3 +238,4 @@ export default {
     await ctx.sock.sendMessage(ctx.jid, { text: code });
   },
 };
+  
