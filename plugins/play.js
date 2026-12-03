@@ -3,23 +3,28 @@ import axios from 'axios';
 const API = 'https://api.jamendo.com/v3.0/tracks/';
 const LOGO = 'https://i.ibb.co/YFmK0nbk/ERFAN-MD.jpg';
 
-function normalize(text) {
-    return String(text || '')
+function normalize(value) {
+    return String(value || '')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, ' ')
         .trim()
         .replace(/\s+/g, ' ');
 }
 
-function matchScore(query, title) {
-    const q = normalize(query).split(' ').filter(Boolean);
-    const t = normalize(title).split(' ').filter(Boolean);
+function scoreTitle(query, title) {
+    const q = normalize(query);
+    const t = normalize(title);
 
-    if (!q.length || !t.length) return 0;
+    if (!q || !t) return 0;
+    if (q === t) return 100;
+    if (t.includes(q)) return 95;
+    if (q.includes(t)) return 85;
 
-    const matched = q.filter(word => t.includes(word)).length;
+    const words = q.split(' ');
+    const titleWords = new Set(t.split(' '));
+    const matched = words.filter(word => titleWords.has(word)).length;
 
-    return matched / q.length;
+    return (matched / words.length) * 80;
 }
 
 function formatDuration(seconds) {
@@ -45,10 +50,10 @@ export default {
             }
 
             if (!clientId) {
-                return reply('❌ Jamendo Client ID missing!');
+                return reply('❌ JAMENDO_CLIENT_ID is missing!');
             }
 
-            const params = {
+            const common = {
                 client_id: clientId,
                 format: 'json',
                 limit: 50,
@@ -57,64 +62,76 @@ export default {
                 prolicensing: 1
             };
 
-            // First search track titles specifically.
-            const exactSearch = await axios.get(API, {
-                params: {
-                    ...params,
-                    namesearch: query
-                },
-                timeout: 20000
-            });
+            // Search titles and general catalogue simultaneously.
+            const [titleResult, generalResult] = await Promise.all([
+                axios.get(API, {
+                    params: { ...common, namesearch: query },
+                    timeout: 25000
+                }),
+                axios.get(API, {
+                    params: { ...common, search: query },
+                    timeout: 25000
+                })
+            ]);
 
-            let tracks = exactSearch.data.results || [];
+            const titleTracks = titleResult.data.results || [];
+            const generalTracks = generalResult.data.results || [];
 
-            // If title search finds nothing, try broad search.
-            if (!tracks.length) {
-                const broadSearch = await axios.get(API, {
-                    params: {
-                        ...params,
-                        search: query
-                    },
-                    timeout: 20000
-                });
+            // Merge results and remove duplicates.
+            const allTracks = [
+                ...titleTracks,
+                ...generalTracks
+            ];
 
-                tracks = broadSearch.data.results || [];
-            }
+            const unique = [
+                ...new Map(
+                    allTracks.map(track => [track.id, track])
+                ).values()
+            ];
 
-            if (!tracks.length) {
-                return reply(
-                    `❌ No Jamendo song found for: *${query}*\n\n` +
-                    'Try the exact title or artist name.'
-                );
-            }
-
-            // Only consider downloadable tracks.
-            const eligible = tracks.filter(track =>
-                track.audiodownload_allowed === true &&
-                typeof track.audiodownload === 'string' &&
-                track.audiodownload.startsWith('https://')
-            );
-
-            // Rank by title similarity, never just first result.
-            const ranked = eligible
+            // Rank by actual title match, not API result order.
+            const ranked = unique
                 .map(track => ({
                     track,
-                    score: matchScore(query, track.name)
+                    score: scoreTitle(query, track.name)
                 }))
                 .sort((a, b) => b.score - a.score);
 
-            const best = ranked[0];
+            // Require a strong title match before sending audio.
+            const best = ranked.find(item => item.score >= 85);
 
-            // Reject unrelated or uncertain matches.
-            if (!best || best.score < 0.85) {
+            if (!best) {
+                const suggestions = ranked.slice(0, 5);
+
+                if (!suggestions.length) {
+                    return reply(
+                        `❌ No Jamendo results for *${query}*.\n\n` +
+                        'This song may not be in Jamendo catalogue.'
+                    );
+                }
+
+                const list = suggestions.map((item, index) =>
+                    `${index + 1}. ${item.track.name} — ${item.track.artist_name || 'Unknown artist'}`
+                ).join('\n');
+
                 return reply(
-                    `❌ No close title match found for: *${query}*\n\n` +
-                    'I did not send a different song by mistake.\n' +
-                    'Try the full song title.'
+                    `🔎 I couldn't find an exact title match for *${query}*.\n\n` +
+                    `Closest results:\n${list}\n\n` +
+                    'These are suggestions, not confirmed matches.'
                 );
             }
 
             const track = best.track;
+
+            if (
+                track.audiodownload_allowed !== true ||
+                !track.audiodownload ||
+                !track.audiodownload.startsWith('https://')
+            ) {
+                return reply(
+                    '❌ This matching track is not available for download.'
+                );
+            }
 
             const audioResponse = await axios.get(
                 track.audiodownload,
@@ -146,6 +163,7 @@ export default {
                 `📜 *Licence:* ${track.license_ccurl || 'See track licence'}\n\n` +
                 `╰━━〔 POWERED BY HaSSaN BrOvHi 〕━━╯`;
 
+            // Send branded card.
             const logoResponse = await axios.get(LOGO, {
                 responseType: 'arraybuffer',
                 timeout: 20000,
@@ -157,6 +175,7 @@ export default {
                 caption
             }, { quoted: msg });
 
+            // Send audio.
             await sock.sendMessage(jid, {
                 audio,
                 mimetype: 'audio/mpeg',
@@ -176,4 +195,3 @@ export default {
         }
     }
 };
-            
