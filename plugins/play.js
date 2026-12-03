@@ -1,68 +1,56 @@
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-const yt = require('chama-yt-scraper');
+import yts from 'yt-search';
 
 export default {
     name: 'play',
     category: 'Downloader',
-    description: 'Download YouTube audio',
+    description: 'Search YouTube songs',
     aliases: ['song', 'yta', 'mp3'],
-    usage: '.play <song name or link>',
-    
+    usage: '.play <song name>',
+
     async run({ sock, msg, jid, args, reply }) {
         try {
-            let query = args && args.length > 0 ? args.join(' ') : '';
-            if (!query) return await reply('🎵 *YouTube Play*\n\n*Usage:* `.play Saiyaara`\n*Example:* `.play https://youtu.be/...`');
+            const query = args?.join(' ').trim();
 
-            await reply(`⏳ Processing "${query}"...`);
-
-            // 🟢 Direct scrape from YouTube (No third-party API)
-            const result = await yt.download(query);
-
-            if (!result || !result.status || !result.data || !result.data.downloads) {
-                throw new Error('Could not extract audio link. The video might be restricted.');
+            if (!query) {
+                return reply(
+                    '🎵 *YouTube Play*\n\n' +
+                    '*Usage:* `.play Saiyaara`\n' +
+                    '*Example:* `.play Arijit Singh songs`'
+                );
             }
 
-            // Find the audio format
-            const audioFormat = result.data.downloads.find(d => d.format === 'mp3' || d.format === 'm4a');
-            
-            if (!audioFormat || !audioFormat.url) {
-                throw new Error('No audio stream found for this video.');
+            await reply(`🔍 Searching YouTube for "${query}"...`);
+
+            const result = await yts(query);
+
+            if (!result.videos?.length) {
+                return reply('❌ Song not found. Try another search.');
             }
 
-            const title = result.data.title || 'YouTube Audio';
-            await reply(`⬇️ Downloading: ${title}...`);
+            const video = result.videos[0];
 
-            // 📥 Download audio buffer
-            const audioRes = await fetch(audioFormat.url, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
-            });
+            const message =
+                `🎵 *YouTube Song Found!*\n\n` +
+                `📌 *Title:* ${video.title}\n` +
+                `👤 *Channel:* ${video.author?.name || 'Unknown'}\n` +
+                `⏱️ *Duration:* ${video.timestamp || 'Unknown'}\n\n` +
+                `🔗 *Watch Here:*\n${video.url}\n\n` +
+                `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`;
 
-            if (!audioRes.ok) throw new Error('Failed to download audio file.');
-
-            const buffer = Buffer.from(await audioRes.arrayBuffer());
-
-            if (!buffer || buffer.length === 0) throw new Error('Downloaded audio is empty.');
-
-            if (buffer.length > 16 * 1024 * 1024) {
-                throw new Error('Audio file is larger than 16MB. WhatsApp cannot send it.');
-            }
-
-            // 🎵 Send Audio
-            const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Audio';
-
-            await sock.sendMessage(jid, { 
-                audio: buffer, 
-                mimetype: 'audio/mpeg', 
-                fileName: `${safeTitle}.mp3`,
-                ptt: false
-            }, { quoted: msg });
+            await sock.sendMessage(
+                jid,
+                { text: message },
+                { quoted: msg }
+            );
 
         } catch (err) {
-            console.error('Play Error:', err.message);
-            await reply(`❌ *Failed to play!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+            console.error('[PLAY ERROR]', err);
+
+            await reply(
+                `❌ *Failed to search!*\n\n` +
+                `*Reason:* ${err.message}\n\n` +
+                `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
+            );
         }
     }
 };
