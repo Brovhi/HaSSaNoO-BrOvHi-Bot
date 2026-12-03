@@ -1,211 +1,127 @@
-import yts from 'yt-search';
-import ytdl from '@distube/ytdl-core';
-import ffmpegPath from 'ffmpeg-static';
-import fs from 'fs/promises';
-import os from 'os';
-import path from 'path';
-import { pipeline } from 'stream/promises';
-import { Transform } from 'stream';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import axios from 'axios';
 
-const execFileAsync = promisify(execFile);
-const MAX_SIZE = 16 * 1024 * 1024;
-
-async function getApiAudio(url) {
-    const apis = [
-        `https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(url)}`,
-        `https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(url)}`
-    ];
-
-    for (const api of apis) {
-        try {
-            const response = await fetch(api, {
-                signal: AbortSignal.timeout(20000),
-                headers: { 'User-Agent': 'Mozilla/5.0' }
-            });
-
-            if (!response.ok) continue;
-
-            const data = await response.json();
-
-            const audioUrl =
-                data?.data?.url ||
-                data?.result?.url ||
-                data?.result?.dlink;
-
-            if (data?.status && audioUrl) return audioUrl;
-        } catch (error) {
-            console.log('[PLAY] API failed:', error.message);
-        }
-    }
-
-    return null;
-}
-
-async function downloadApiAudio(url) {
-    const response = await fetch(url, {
-        signal: AbortSignal.timeout(60000),
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-    });
-
-    if (!response.ok) throw new Error('Audio download failed.');
-
-    const type = response.headers.get('content-type') || '';
-
-    if (type.includes('text/html') || type.includes('application/json')) {
-        throw new Error('Download server returned an invalid audio file.');
-    }
-
-    const size = Number(response.headers.get('content-length') || 0);
-
-    if (size > MAX_SIZE) {
-        throw new Error('Audio is larger than WhatsApp 16MB limit.');
-    }
-
-    const buffer = Buffer.from(await response.arrayBuffer());
-
-    if (!buffer.length || buffer.length > MAX_SIZE) {
-        throw new Error('Invalid audio size.');
-    }
-
-    return buffer;
-}
-
-async function downloadWithYtdl(url) {
-    if (!ffmpegPath) {
-        throw new Error('FFmpeg binary is unavailable.');
-    }
-
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'play-'));
-    const input = path.join(dir, 'audio-source');
-    const output = path.join(dir, 'audio.mp3');
-
-    try {
-        const stream = ytdl(url, {
-            filter: 'audioonly',
-            quality: 'highestaudio',
-            highWaterMark: 1 << 25
-        });
-
-        let downloaded = 0;
-
-        const limiter = new Transform({
-            transform(chunk, encoding, callback) {
-                downloaded += chunk.length;
-
-                if (downloaded > MAX_SIZE * 3) {
-                    return callback(new Error('Audio source is too large.'));
-                }
-
-                callback(null, chunk);
-            }
-        });
-
-        await pipeline(stream, limiter, await fs.open(input, 'w').then(async file => {
-            return file.createWriteStream({ autoClose: true });
-        }));
-
-        await execFileAsync(ffmpegPath, [
-            '-y',
-            '-i', input,
-            '-vn',
-            '-codec:a', 'libmp3lame',
-            '-b:a', '128k',
-            '-f', 'mp3',
-            output
-        ]);
-
-        const buffer = await fs.readFile(output);
-
-        if (!buffer.length || buffer.length > MAX_SIZE) {
-            throw new Error('Converted audio exceeds 16MB.');
-        }
-
-        return buffer;
-    } finally {
-        await fs.rm(dir, { recursive: true, force: true });
-    }
-}
+const JAMENDO_API = 'https://api.jamendo.com/v3.0/tracks/';
 
 export default {
     name: 'play',
     category: 'Downloader',
-    description: 'Search and send YouTube audio',
-    aliases: ['song', 'yta', 'mp3'],
-    usage: '.play <song name or link>',
+    description: 'Search and play licensed Jamendo music',
+    aliases: ['song', 'mp3', 'yta'],
+    usage: '.play <song name>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const query = args?.join(' ').trim();
 
             if (!query) {
-                return reply(
-                    '🎵 *YouTube Play*\n\n' +
-                    '*Usage:* `.play Saiyaara`\n' +
-                    '*Example:* `.play song name`'
+                return await reply(
+                    '🎵 *JAMENDO MUSIC PLAYER*\n\n' +
+                    '*Usage:* .play song name\n' +
+                    '*Example:* .play relaxing music'
                 );
             }
 
-            await reply(`🔍 Searching for "${query}"...`);
+            const clientId = process.env.JAMENDO_CLIENT_ID;
 
-            let videoUrl;
-            let title = 'YouTube Audio';
+            if (!clientId) {
+                return await reply(
+                    '❌ JAMENDO_CLIENT_ID is missing from Heroku Config Vars.'
+                );
+            }
 
-            if (ytdl.validateURL(query)) {
-                videoUrl = query;
-            } else {
-                const result = await yts(query);
+            await reply(`🔎 Searching Jamendo for: *${query}*`);
 
-                if (!result.videos?.length) {
-                    throw new Error('Song not found.');
+            // Search Jamendo's commercial licensing catalogue.
+            const search = await axios.get(JAMENDO_API, {
+                params: {
+                    client_id: clientId,
+                    format: 'json',
+                    search: query,
+                    limit: 10,
+                    audioformat: 'mp31',
+                    audiodlformat: 'mp31',
+                    prolicensing: 1
+                },
+                timeout: 20000
+            });
+
+            const data = search.data;
+
+            if (data.headers?.status !== 'success') {
+                throw new Error(
+                    data.headers?.error_message || 'Jamendo search failed.'
+                );
+            }
+
+            const tracks = data.results || [];
+
+            // Only select tracks explicitly marked as downloadable.
+            const track = tracks.find(item =>
+                item.audiodownload_allowed === true &&
+                typeof item.audiodownload === 'string' &&
+                item.audiodownload.startsWith('https://')
+            );
+
+            if (!track) {
+                return await reply(
+                    '❌ No eligible downloadable tracks found.\n\n' +
+                    'Try another song name.'
+                );
+            }
+
+            await reply(
+                `🎶 *Found:* ${track.name}\n` +
+                `👤 *Artist:* ${track.artist_name}\n` +
+                `⏳ *Duration:* ${track.duration} seconds\n\n` +
+                '⬇️ Preparing audio...'
+            );
+
+            // Download only the track permitted by the API.
+            const audioResponse = await axios.get(
+                track.audiodownload,
+                {
+                    responseType: 'arraybuffer',
+                    timeout: 60000,
+                    maxContentLength: 16 * 1024 * 1024,
+                    maxBodyLength: 16 * 1024 * 1024
                 }
+            );
 
-                videoUrl = result.videos[0].url;
-                title = result.videos[0].title;
+            const audio = Buffer.from(audioResponse.data);
+
+            if (!audio.length) {
+                throw new Error('Downloaded audio is empty.');
             }
 
-            await reply(`⬇️ Downloading: ${title}`);
-
-            let buffer;
-            let apiUrl = await getApiAudio(videoUrl);
-
-            if (apiUrl) {
-                try {
-                    buffer = await downloadApiAudio(apiUrl);
-                } catch (error) {
-                    console.log('[PLAY] API download failed:', error.message);
-                }
+            if (audio.length > 16 * 1024 * 1024) {
+                throw new Error('Audio exceeds WhatsApp file limit.');
             }
 
-            if (!buffer) {
-                console.log('[PLAY] Trying ytdl fallback...');
-                buffer = await downloadWithYtdl(videoUrl);
-            }
-
-            const safeTitle = title
-                .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
-                .slice(0, 80)
-                .trim() || 'Audio';
+            // Include artist and source attribution.
+            await reply(
+                `📀 *${track.name}*\n` +
+                `🎤 Artist: ${track.artist_name}\n` +
+                `🔗 ${track.shareurl || track.shorturl || 'Jamendo'}\n` +
+                `📜 Licence: ${track.license_ccurl || 'See Jamendo track page'}`
+            );
 
             await sock.sendMessage(
                 jid,
                 {
-                    audio: buffer,
+                    audio,
                     mimetype: 'audio/mpeg',
-                    fileName: `${safeTitle}.mp3`,
+                    fileName: `${track.name.replace(/[\\/:*?"<>|]/g, '_')}.mp3`,
                     ptt: false
                 },
                 { quoted: msg }
             );
 
         } catch (error) {
-            console.error('[PLAY ERROR]', error);
+            console.error('JAMENDO PLAY ERROR:', error);
 
             await reply(
-                `❌ *Failed to play!*\n\n` +
-                `*Reason:* ${error.message}\n\n` +
-                `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
+                '❌ *Failed to play music!*\n\n' +
+                `Reason: ${error.response?.data?.headers?.error_message || error.message}`
             );
         }
     }
