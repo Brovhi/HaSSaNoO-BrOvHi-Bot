@@ -513,6 +513,13 @@ export default {
   aliases: ['song', 'music', 'mp3'],
   usage: '.play <song name> | .play <artist name> | .play <artist> - <song>',
 
+  // Compatibility fields for other menu/loader styles
+  command: ['play', 'song', 'music', 'mp3'],
+  pattern: 'play',
+  help: ['play <song name>', 'play <artist> - <song>'],
+  tags: ['downloader', 'music'],
+  desc: 'Search the music catalogue and send the matching track as audio.',
+
   async run(...params) {
     const { sock, m, jid, query, sender } = resolveContext(params);
     if (!sock || !jid) {
@@ -573,13 +580,4 @@ export default {
         return;
       }
 
-      const { audio } = result;
-      let buffer;
-      try {
-        buffer = await downloadAudio(audio.url);
-      } catch (err) {
-        const reason =
-          err?.code === 'ECONNABORTED'
-            ? 'Download timed out'
-            : /maxContentLength|exceeds/i.test(String(err?.message))
-           
+      const { audio } = r
