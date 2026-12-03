@@ -508,20 +508,12 @@ function resolveContext(params) {
 export default {
   name: 'play',
   category: 'Downloader',
-  description:
-    'Search the music catalogue and send the matching track as audio (full track for licensed/CC music, official preview clip otherwise).',
-  aliases: ['song', 'music', 'mp3', 'yta'],
-  usage: '.play <song name> | .play <artist name> | .play <artist> - <song>',
+  description: 'HaSSaN BrOvHi Music Player',
+  aliases: ['song', 'mp3', 'yta'],
+  usage: '.play <song or artist>',
 
-  // Compatibility fields for other menu/loader styles
-  command: ['play', 'song', 'music', 'mp3'],
-  pattern: 'play',
-  help: ['play <song name>', 'play <artist> - <song>'],
-  tags: ['Downloader', 'music'],
-  desc: 'Search the music catalogue and send the matching track as audio.',
-
-  async run(...params) {
-    const { sock, m, jid, query, sender } = resolveContext(params);
+  async run(ctx) {
+    const { sock, m, jid, query, sender } = resolveContext([ctx]);
     if (!sock || !jid) {
       console.error('[play] Could not resolve sock/jid from the plugin loader arguments.');
       return;
@@ -580,4 +572,16 @@ export default {
         return;
       }
 
-      const { audi
+      const { audio } = result;
+      let buffer;
+      try {
+        buffer = await downloadAudio(audio.url);
+      } catch (err) {
+        const reason =
+          err?.code === 'ECONNABORTED'
+            ? 'Download timed out'
+            : /maxContentLength|exceeds/i.test(String(err?.message))
+              ? `File larger than ${formatBytes(CFG.maxBytes)}`
+              : 'Download failed';
+        console.error('[play] download error:', err?.message);
+        awa
