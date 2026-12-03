@@ -507,17 +507,17 @@ function resolveContext(params) {
 
 export default {
   name: 'play',
-  category: 'downloader',
+  category: 'Downloader',
   description:
     'Search the music catalogue and send the matching track as audio (full track for licensed/CC music, official preview clip otherwise).',
-  aliases: ['song', 'music', 'mp3'],
+  aliases: ['song', 'music', 'mp3', 'yta'],
   usage: '.play <song name> | .play <artist name> | .play <artist> - <song>',
 
   // Compatibility fields for other menu/loader styles
   command: ['play', 'song', 'music', 'mp3'],
   pattern: 'play',
   help: ['play <song name>', 'play <artist> - <song>'],
-  tags: ['downloader', 'music'],
+  tags: ['Downloader', 'music'],
   desc: 'Search the music catalogue and send the matching track as audio.',
 
   async run(...params) {
@@ -580,4 +580,4 @@ export default {
         return;
       }
 
-      const { audio } = r
+      const { audi
