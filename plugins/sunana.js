@@ -34,7 +34,10 @@ Keep replies short and chatty, like a WhatsApp message.
 
 // Added only when she answers with a voice note (her words are spoken aloud).
 const VOICE_RULES = `
-Your answer will be turned into a VOICE NOTE and spoken aloud:
+Your answer is automatically turned into a VOICE NOTE and spoken aloud by the system.
+NEVER say that you cannot speak, cannot send voice notes, or that you are "text only". If the user asks you
+to talk or to send a voice note, simply answer their message normally.
+Rules for what you write:
 - Use plain spoken sentences only: no emojis, no markdown, no asterisks, no lists, no links.
 - Keep it short: 1 to 3 sentences, under 45 words.
 - Reply in the user's language. If the user writes Roman Urdu, reply in Urdu script (اردو) so it is pronounced correctly.
@@ -127,11 +130,16 @@ async function askSunana(history, voice = false) {
 }
 
 // ── Text-to-speech → WhatsApp voice note (Ogg/Opus) ───────────
-function pcmToOpus(pcm, rate) {
+// Engine 1: Gemini TTS (best quality, but the FREE plan allows only ~10 voice replies a day).
+// Engine 2: free backup voice (Google Translate TTS) used automatically when Gemini's quota is used up.
+// Set SUNANA_TTS=gemini or SUNANA_TTS=google to force one engine (default: auto).
+const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36';
+let geminiVoiceUntil = 0; // when Gemini voice hit its quota, skip it until this time
+
+function toOpus(input, inputArgs) {
   return new Promise((resolve, reject) => {
     const p = spawn(FFMPEG, [
-      '-hide_banner', '-loglevel', 'error',
-      '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0',
+      '-hide_banner', '-loglevel', 'error', ...inputArgs, '-i', 'pipe:0',
       '-c:a', 'libopus', '-b:a', '32k', '-application', 'voip', '-f', 'ogg', 'pipe:1',
     ], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
@@ -145,17 +153,13 @@ function pcmToOpus(pcm, rate) {
       code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg failed: ${err.replace(/\s+/g, ' ').slice(-120)}`));
     });
     p.stdin.on('error', () => {});
-    p.stdin.end(pcm);
+    p.stdin.end(input);
   });
 }
 
-async function speak(text) {
+async function geminiTts(clean) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('Missing GEMINI_API_KEY');
-  // Emojis and markdown would be read out loud, so remove them.
-  const clean = text.replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').replace(/[*_~`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
-  if (!clean) throw new Error('nothing to say');
-
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`;
   let res, data;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -172,16 +176,73 @@ async function speak(text) {
       signal: AbortSignal.timeout(45000),
     });
     data = await res.json();
-    if (res.ok || ![429, 500, 502, 503, 504].includes(res.status)) break;
+    if (res.ok || ![500, 502, 503, 504].includes(res.status)) break; // quota (429) is not retried
     await new Promise((r) => setTimeout(r, 1500));
   }
-  if (!res.ok) throw new Error(data.error?.message || `TTS error ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error?.message || `TTS error ${res.status}`), { status: res.status });
 
   const part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
   if (!part) throw new Error('TTS returned no audio');
   const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType || '')?.[1]) || 24000; // raw 16-bit mono PCM
   const pcm = Buffer.from(part.inlineData.data, 'base64');
-  return { buf: await pcmToOpus(pcm, rate), seconds: Math.max(1, Math.round(pcm.length / (rate * 2))) };
+  return {
+    buf: await toOpus(pcm, ['-f', 's16le', '-ar', String(rate), '-ac', '1']),
+    seconds: Math.max(1, Math.round(pcm.length / (rate * 2))),
+    engine: 'gemini',
+  };
+}
+
+/** Splits text into pieces of at most `max` characters, preferring sentence / word ends. */
+function splitText(text, max = 180) {
+  const out = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    let cut = Math.max(rest.lastIndexOf('. ', max), rest.lastIndexOf('؟ ', max), rest.lastIndexOf('۔ ', max), rest.lastIndexOf('? ', max), rest.lastIndexOf('! ', max));
+    if (cut < max * 0.4) cut = rest.lastIndexOf(' ', max);
+    if (cut < 1) cut = max;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+async function googleTts(clean) {
+  const lang = /[\u0600-\u06FF]/.test(clean) ? 'ur' : /[\u0900-\u097F]/.test(clean) ? 'hi' : 'en';
+  const parts = [];
+  for (const q of splitText(clean).slice(0, 5)) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, { headers: { 'User-Agent': UA, Referer: 'https://translate.google.com/' }, signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error(`backup voice error ${res.status}`);
+    parts.push(Buffer.from(await res.arrayBuffer()));
+  }
+  const mp3 = Buffer.concat(parts);
+  if (mp3.length < 200) throw new Error('backup voice returned no audio');
+  return { buf: await toOpus(mp3, ['-f', 'mp3']), seconds: Math.max(1, Math.round(clean.length / 14)), engine: 'backup' };
+}
+
+async function speak(text) {
+  // Emojis and markdown would be read out loud, so remove them.
+  const clean = text.replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').replace(/[*_~`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  if (!clean) throw new Error('nothing to say');
+
+  const pref = String(process.env.SUNANA_TTS || 'auto').toLowerCase();
+  const engines = [];
+  if (pref !== 'google' && Date.now() >= geminiVoiceUntil) engines.push('gemini');
+  if (pref !== 'gemini') engines.push('google');
+
+  const reasons = [];
+  for (const engine of engines) {
+    try {
+      return await (engine === 'gemini' ? geminiTts(clean) : googleTts(clean));
+    } catch (e) {
+      console.error(`[Sunana Voice] ${engine} failed:`, e.message);
+      reasons.push(`${engine}: ${String(e.message).replace(/\s+/g, ' ').slice(0, 70)}`);
+      // Gemini quota used up -> skip Gemini for an hour so we don't waste time on it.
+      if (engine === 'gemini' && (e.status === 429 || /quota|exhaust/i.test(e.message))) geminiVoiceUntil = Date.now() + 60 * 60 * 1000;
+    }
+  }
+  throw new Error(reasons.join(' | ') || 'no voice engine available');
 }
 
 export default {
@@ -215,7 +276,8 @@ export default {
       db.setGroup(`sunana:${jid}`, { enabled: false });
       return ctx.reply('🌙 Sunana is now OFF in this chat.');
     }
-    return ctx.reply(`🌸 *SUNANA STATUS*\n\n${isEnabled(jid) ? '🟢 ON' : '🔴 OFF'} • ${vLabel[voiceMode(jid)]}\n\nUse .sunana on / off\nVoice: .sunana voice on / both / off`);
+    const engineNow = Date.now() < geminiVoiceUntil ? 'backup voice (Gemini quota used up, retrying later)' : 'Gemini voice';
+    return ctx.reply(`🌸 *SUNANA STATUS*\n\n${isEnabled(jid) ? '🟢 ON' : '🔴 OFF'} • ${vLabel[voiceMode(jid)]}\n🔊 Engine: ${engineNow}\n\nUse .sunana on / off\nVoice: .sunana voice on / both / off`);
   },
 
   // Runs for every incoming message (needs the latest handler.js)
@@ -287,6 +349,7 @@ export default {
 
         // Voice note first; if the voice can't be made, fall back to text so she never goes silent.
         let sentVoice = false;
+        let voiceError = '';
         if (vmode !== 'off') {
           try {
             const { buf, seconds } = await speak(answer);
@@ -294,10 +357,12 @@ export default {
             sentVoice = true;
           } catch (e) {
             console.error('[Sunana Voice]', e.message);
+            voiceError = e.message;
           }
         }
         if (!sentVoice || vmode === 'both') {
-          remember(await sock.sendMessage(jid, { text: `${TAG}\n\n${answer}` }, { quoted: msg }));
+          const note = voiceError && isOwnerish(msg) ? `\n\n_🎙️ voice unavailable: ${voiceError.slice(0, 140)}_` : '';
+          remember(await sock.sendMessage(jid, { text: `${TAG}\n\n${answer}${note}` }, { quoted: msg }));
         }
       } catch (error) {
         console.error('[Sunana Error]', error.message);
@@ -316,4 +381,4 @@ export default {
     }
   },
 };
-    
+      
