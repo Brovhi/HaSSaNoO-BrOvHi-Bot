@@ -1,116 +1,220 @@
 import axios from 'axios';
-import yts from 'yt-search';
 
+const API = 'https://api.jamendo.com/v3.0/tracks/';
 const LOGO = 'https://i.ibb.co/YFmK0nbk/ERFAN-MD.jpg';
+
+function normalize(value) {
+    return String(value || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .replace(/\s+/g, ' ');
+}
+
+function scoreMatch(query, track) {
+    const q = normalize(query);
+    const title = normalize(track.name);
+    const artist = normalize(track.artist_name);
+
+    if (!q || !title) return 0;
+
+    // Exact title match
+    if (q === title) return 100;
+
+    // Title contains full query
+    if (title.includes(q)) return 92;
+
+    // Query contains full title
+    if (q.includes(title) && title.length > 4) return 88;
+
+    // Artist + title combination
+    const full = `${title} ${artist}`;
+    if (full.includes(q)) return 90;
+
+    // Word matching
+    const qWords = q.split(' ').filter(w => w.length > 1);
+    const tWords = new Set(title.split(' '));
+    const aWords = new Set(artist.split(' '));
+
+    let matched = 0;
+    for (const word of qWords) {
+        if (tWords.has(word) || aWords.has(word)) matched++;
+    }
+
+    const wordScore = (matched / qWords.length) * 75;
+
+    // Bonus if artist is mentioned
+    let artistBonus = 0;
+    if (artist && q.includes(artist.split(' ')[0])) artistBonus = 8;
+
+    return Math.min(100, wordScore + artistBonus);
+}
 
 function formatDuration(seconds) {
     const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${String(secs).padStart(2, '0')}`;
+    const secs = seconds % 60;
+    return `\( {mins}: \){String(secs).padStart(2, '0')}`;
 }
 
 export default {
     name: 'play',
     category: 'Downloader',
-    description: 'Download original songs from YouTube',
+    description: 'HaSSaN BrOvHi Music Player',
     aliases: ['song', 'mp3', 'yta'],
     usage: '.play <song name>',
 
     async run({ sock, msg, jid, args, reply }) {
         try {
             const query = args?.join(' ').trim();
+            const clientId = process.env.JAMENDO_CLIENT_ID;
 
             if (!query) {
-                return reply('🎵 Usage: .play <song name>');
+                return reply('🎵 Usage: .play <song name>\nExample: .play perfect ed sheeran');
             }
 
-            await reply(`🔍 Searching original song for: *${query}*...`);
-
-            // 1. Search on YouTube
-            const search = await yts(query);
-            if (!search.videos || search.videos.length === 0) {
-                throw new Error('Song not found on YouTube.');
+            if (!clientId) {
+                return reply('❌ JAMENDO_CLIENT_ID is missing in .env!');
             }
 
-            const video = search.videos[0];
-            const ytUrl = video.url;
-            const title = video.title;
-            const duration = video.timestamp || 'Unknown';
-            const artist = video.author.name || 'Unknown Artist';
+            const common = {
+                client_id: clientId,
+                format: 'json',
+                limit: 40,
+                audioformat: 'mp31',
+                audiodlformat: 'mp31',
+                prolicensing: 1,
+                include: 'musicinfo'
+            };
 
-            await reply(`⬇️ Downloading: *${title}*\n⏳ Please wait...`);
+            // Multiple search strategies
+            const [titleRes, searchRes, fuzzyRes] = await Promise.all([
+                axios.get(API, {
+                    params: { ...common, namesearch: query },
+                    timeout: 20000
+                }),
+                axios.get(API, {
+                    params: { ...common, search: query },
+                    timeout: 20000
+                }),
+                axios.get(API, {
+                    params: { ...common, fuzzysearch: query },
+                    timeout: 20000
+                }).catch(() => ({ data: { results: [] } }))
+            ]);
 
-            let audioUrl = null;
+            const allTracks = [
+                ...(titleRes.data.results || []),
+                ...(searchRes.data.results || []),
+                ...(fuzzyRes.data.results || [])
+            ];
 
-            // 2. Fetch Download Link (API 1)
-            try {
-                const res1 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                if (res1.data?.status && res1.data?.data?.url) {
-                    audioUrl = res1.data.data.url;
-                }
-            } catch (e) { console.log('[Play] Siputzx API failed'); }
+            // Remove duplicates
+            const unique = [...new Map(allTracks.map(t => [t.id, t])).values()];
 
-            // 3. Fetch Download Link (API 2 - Fallback)
-            if (!audioUrl) {
-                try {
-                    const res2 = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res2.data?.status && (res2.data?.result?.url || res2.data?.result?.dlink)) {
-                        audioUrl = res2.data.result.url || res2.data.result.dlink;
-                    }
-                } catch (e) { console.log('[Play] Nexoracle API failed'); }
+            if (!unique.length) {
+                return reply(`❌ No results found for *${query}* on Jamendo.\n\nNote: Jamendo only has free/independent music.`);
             }
 
-            if (!audioUrl) {
-                throw new Error('Servers are busy. Try again in a minute.');
+            // Rank tracks
+            const ranked = unique
+                .map(track => ({
+                    track,
+                    score: scoreMatch(query, track)
+                }))
+                .sort((a, b) => b.score - a.score);
+
+            const best = ranked[0];
+
+            // Strong match → download directly
+            if (best.score >= 82) {
+                return await sendTrack(sock, msg, jid, best.track, query, reply);
             }
 
-            // 4. Download Audio Buffer
-            const audioResponse = await fetch(audioUrl, {
-                headers: { 'User-Agent': 'Mozilla/5.0' }
+            // Weak match → show options
+            const top = ranked.slice(0, 6);
+
+            let text = `🔎 *Best matches for:* ${query}\n\n`;
+            top.forEach((item, i) => {
+                text += `*${i + 1}.* ${item.track.name}\n`;
+                text += `   🎤 ${item.track.artist_name || 'Unknown'}\n`;
+                text += `   ⏱ ${formatDuration(item.track.duration || 0)} | Score: ${Math.round(item.score)}\n\n`;
             });
-            
-            if (!audioResponse.ok) throw new Error('Failed to download audio file.');
 
-            const audio = Buffer.from(await audioResponse.arrayBuffer());
+            text += `Reply with number (1-${top.length}) to download\nOr type the full song name again.`;
 
-            if (!audio.length || audio.length > 16 * 1024 * 1024) {
-                throw new Error('Invalid or oversized audio file (Max 16MB).');
-            }
+            // Store temporary selection (simple way)
+            global.playSession = global.playSession || {};
+            global.playSession[msg.sender] = {
+                tracks: top.map(t => t.track),
+                query,
+                time: Date.now()
+            };
 
-            // 5. Branded Caption (Aapke style mein)
-            const caption =
-                `╭━━〔 🎧 AUDIO DOWNLOADER 〕━━╮\n\n` +
-                `🎵 *Requested:* ${query}\n` +
-                `◉ *Title:* ${title}\n` +
-                `◉ *Duration:* ${duration}\n` +
-                `◉ *Author:* ${artist}\n` +
-                `◉ *Status:* Downloaded ✅\n\n` +
-                `⬇️ Downloaded by HaSSaN BrOvHi\n\n` +
-                `🔗 *Source:* YouTube\n\n` +
-                `╰━━〔 POWERED BY HaSSaN BrOvHi 〕━━╯`;
-
-            // Send branded image
-            try {
-                const logoResponse = await axios.get(LOGO, { responseType: 'arraybuffer', timeout: 15000 });
-                await sock.sendMessage(jid, {
-                    image: Buffer.from(logoResponse.data),
-                    caption
-                }, { quoted: msg });
-            } catch (e) {
-                await reply(caption); // Agar logo load na ho toh text bhej de
-            }
-
-            // Send Audio
-            await sock.sendMessage(jid, {
-                audio,
-                mimetype: 'audio/mpeg',
-                fileName: `${title.replace(/[\\/:*?"<>|]/g, '_')}.mp3`,
-                ptt: false
-            }, { quoted: msg });
+            await reply(text);
 
         } catch (error) {
-            console.error('PLAY ERROR:', error.message);
-            await reply(`❌ *Failed to play!*\n\n*Reason:* ${error.message}`);
+            console.error('PLAY ERROR:', error);
+            await reply(`❌ Failed!\n${error.message}`);
         }
     }
 };
+
+// Separate function to send the track
+async function sendTrack(sock, msg, jid, track, query, reply) {
+    if (
+        track.audiodownload_allowed !== true ||
+        !track.audiodownload ||
+        !track.audiodownload.startsWith('https://')
+    ) {
+        return reply('❌ This track is not available for download.');
+    }
+
+    const audioResponse = await axios.get(track.audiodownload, {
+        responseType: 'arraybuffer',
+        timeout: 60000,
+        maxContentLength: 18 * 1024 * 1024
+    });
+
+    const audio = Buffer.from(audioResponse.data);
+
+    if (!audio.length) throw new Error('Empty audio file');
+
+    const title = track.name || 'Unknown';
+    const artist = track.artist_name || 'Unknown Artist';
+
+    const caption =
+`╭━━〔 🎧 HaSSaN BrOvHi 〕━━╮
+
+🎵 *Requested:* ${query}
+◉ *Title:* ${title}
+◉ *Artist:* ${artist}
+◉ *Duration:* ${formatDuration(Number(track.duration) || 0)}
+◉ *Status:* Downloaded ✅
+
+🔗 ${track.shareurl || 'Jamendo'}
+📜 ${track.license_ccurl || 'Creative Commons'}
+
+╰━━〔 POWERED BY HaSSaN BrOvHi 〕━━╯`;
+
+    // Send logo + caption
+    try {
+        const logoRes = await axios.get(LOGO, {
+            responseType: 'arraybuffer',
+            timeout: 15000
+        });
+        await sock.sendMessage(jid, {
+            image: Buffer.from(logoRes.data),
+            caption
+        }, { quoted: msg });
+    } catch {
+        await sock.sendMessage(jid, { text: caption }, { quoted: msg });
+    }
+
+    // Send audio
+    await sock.sendMessage(jid, {
+        audio,
+        mimetype: 'audio/mpeg',
+        fileName: `${title.replace(/[\\/:*?"<>|]/g, '_')}.mp3`,
+        ptt: false
+    }, { quoted: msg });
+                               }
