@@ -1,74 +1,196 @@
 import axios from 'axios';
-import yts from 'yt-search';
+import ytSearch from 'yt-search';
+import ffmpeg from 'fluent-ffmpeg';
+import ffmpegPath from 'ffmpeg-static';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+ffmpeg.setFfmpegPath(ffmpegPath);
+
+const EASYDOWN_API_KEY = 'ed_live_omGE0w0QM05naZiGjmLnZ91XJOq357loEYSo00rT55Q';
+const API_URL = 'https://api.easydown.org/api/v1/platforms/youtube/parse';
+
+function cleanName(name) {
+  return String(name || 'song')
+    .replace(/[\\/:*?"<>|]/g, '')
+    .slice(0, 100);
+}
+
+async function downloadFile(item, destination) {
+  if (!item?.url) throw new Error('Media URL missing.');
+
+  const response = await axios.get(item.url, {
+    responseType: 'stream',
+    timeout: 120000,
+    maxRedirects: 5,
+    headers: {
+      ...(item.headers || {}),
+      'User-Agent': 'Mozilla/5.0'
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    const writer = fs.createWriteStream(destination);
+
+    response.data.pipe(writer);
+    writer.on('finish', resolve);
+    writer.on('error', reject);
+    response.data.on('error', reject);
+  });
+
+  if (!fs.existsSync(destination) ||
+      fs.statSync(destination).size === 0) {
+    throw new Error('Downloaded file is empty.');
+  }
+}
+
+function convertToMp3(input, output) {
+  return new Promise((resolve, reject) => {
+    ffmpeg(input)
+      .noVideo()
+      .audioCodec('libmp3lame')
+      .audioBitrate(128)
+      .format('mp3')
+      .on('end', resolve)
+      .on('error', reject)
+      .save(output);
+  });
+}
+
+async function getAudio(media, directory) {
+  const audioPath = path.join(directory, 'audio-source');
+  const videoPath = path.join(directory, 'video-source');
+  const mp3Path = path.join(directory, 'song.mp3');
+
+  const audio = media?.audios?.find(item => item?.url);
+
+  if (audio) {
+    await downloadFile(audio, audioPath);
+    await convertToMp3(audioPath, mp3Path);
+    return mp3Path;
+  }
+
+  const video = media?.videos?.find(item =>
+    item?.url && item.hasAudio === true
+  );
+
+  if (video) {
+    await downloadFile(video, videoPath);
+    await convertToMp3(videoPath, mp3Path);
+    return mp3Path;
+  }
+
+  throw new Error('EasyDown returned no usable audio stream.');
+}
 
 export default {
-    name: 'play',
-    category: 'Downloader',
-    description: 'Download YouTube audio',
-    aliases: ['song', 'yta'],
-    
-    async run({ m, message, msg, reply, sock, client, args, text }) {
-        try {
-            const msgObj = m || message || msg;
-            const clientObj = sock || client;
-            const chatId = msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
+  name: 'play',
+  category: 'Downloader',
+  description: 'Search and send songs as MP3',
+  aliases: ['song', 'mp3', 'yta'],
+  usage: '.play <song name or YouTube link>',
 
-            let query = args && args.length > 0 ? args.join(' ') : '';
-            if (!query) return await reply('⚠️ Example: .play Saiyaara');
+  async run(ctx) {
+    let directory;
 
-            await reply(`⏳ Processing "${query}"...`);
+    try {
+      const query = String(ctx.text || '').trim();
 
-            let ytUrl = null;
-            let title = 'YouTube Audio';
+      if (!query) {
+        return ctx.reply('🎵 Usage: *.play <song name>*');
+      }
 
-            if (query.includes('youtube.com') || query.includes('youtu.be')) {
-                ytUrl = query.split(' ').find(w => w.includes('http'));
-            } else {
-                const search = await yts(query);
-                if (!search.videos || search.videos.length === 0) {
-                    throw new Error('Song not found on YouTube.');
-                }
-                ytUrl = search.videos[0].url;
-                title = search.videos[0].title;
-            }
+      if (!EASYDOWN_API_KEY ||
+          EASYDOWN_API_KEY.includes('PASTE_')) {
+        return ctx.reply('❌ Add your EasyDown API token in play.js.');
+      }
 
-            await reply(`⬇️ Downloading: ${title}...`);
+      await ctx.reply(`🎧 Searching for: ${query}`);
 
-            // 🟢 Using Cobalt API (Works on Heroku)
-            const res = await axios.post('https://api.cobalt.tools/api/json', {
-                url: ytUrl,
-                isAudioOnly: true,
-                aFormat: 'mp3'
-            }, {
-                headers: {
-                    'Accept': 'application/json',
-                    'Content-Type': 'application/json'
-                }
-            });
+      let video;
 
-            if (!res.data || !res.data.url) {
-                throw new Error('Cobalt API failed to get audio.');
-            }
+      if (/youtube\.com|youtu\.be/i.test(query)) {
+        video = { url: query, title: 'YouTube Audio' };
+      } else {
+        const results = await ytSearch(query);
+        video = results.videos?.[0];
 
-            const audioUrl = res.data.url;
-
-            // 📥 Download Audio
-            const audioRes = await axios.get(audioUrl, { responseType: 'arraybuffer' });
-            const buffer = Buffer.from(audioRes.data);
-
-            const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Audio';
-
-            await clientObj.sendMessage(chatId, { 
-                audio: buffer, 
-                mimetype: 'audio/mpeg', 
-                fileName: `${safeTitle}.mp3`,
-                ptt: false,
-                caption: `🎵 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
-            }, { quoted: msgObj });
-
-        } catch (err) {
-            console.error('Play Error:', err.message);
-            await reply(`❌ *Failed to play!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+        if (!video?.url) {
+          throw new Error('No matching song found.');
         }
+      }
+
+      await ctx.reply(`⏳ Downloading: ${video.title}`);
+
+      const response = await axios.post(
+        API_URL,
+        { url: video.url },
+        {
+          headers: {
+            Authorization: `Bearer ${EASYDOWN_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 90000
+        }
+      );
+
+      const body = response.data;
+
+      console.log('EASYDOWN HTTP STATUS:', response.status);
+      console.log('EASYDOWN RESPONSE STATUS:', body?.status);
+      console.log('EASYDOWN MESSAGE:', body?.msg);
+
+      const media =
+        body?.data?.media ??
+        body?.media ??
+        body?.data;
+
+      if (!media) {
+        throw new Error(
+          body?.msg || 'EasyDown returned an unexpected response.'
+        );
+      }
+
+      directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'hassan-play-')
+      );
+
+      const mp3Path = await getAudio(media, directory);
+      const buffer = fs.readFileSync(mp3Path);
+
+      if (!buffer.length) {
+        throw new Error('MP3 conversion produced an empty file.');
+      }
+
+      await ctx.sock.sendMessage(
+        ctx.jid,
+        {
+          audio: buffer,
+          mimetype: 'audio/mpeg',
+          fileName: `${cleanName(media.title || video.title)}.mp3`,
+          ptt: false
+        },
+        { quoted: ctx.msg }
+      );
+
+      console.log('PLAY SUCCESS:', video.title);
+
+    } catch (error) {
+      console.error(
+        'PLAY ERROR:',
+        error.response?.status,
+        error.response?.data || error.stack || error.message
+      );
+
+      await ctx.reply(
+        `❌ Play failed: ${error.response?.data?.msg || error.message}`
+      );
+
+    } finally {
+      if (directory && fs.existsSync(directory)) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     }
+  }
 };
