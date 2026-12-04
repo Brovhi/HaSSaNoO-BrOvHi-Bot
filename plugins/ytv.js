@@ -1,123 +1,177 @@
 import axios from 'axios';
-import yts from 'yt-search';
+import ytSearch from 'yt-search';
+import ffmpegPath from 'ffmpeg-static';
+import ffmpeg from 'fluent-ffmpeg';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import crypto from 'crypto';
 
-// Paste your real EasyDown token here
-const EASYDOWN_API_KEY = 'ed_live_xr3qzQxEs6iF_I5Cdp6inHohVw0f1ssuEu-57zG4Bjg';
+ffmpeg.setFfmpegPath(ffmpegPath);
 
-const API = 'https://api.easydown.org/api/v1/platforms/youtube/parse';
-const MAX_SIZE = 64 * 1024 * 1024;
+// Put your EasyDown token here. Keep it private.
+const EASYDOWN_API_KEY = 'ed_live_xEpsmFJv21Bsaw_V5bNIYLl28lO6TKlbE6cNVZ6Popk';
 
-const isYouTubeUrl = (text) =>
-    /(?:youtube\.com\/(?:watch|shorts|live|v)\/?|youtu\.be\/)/i.test(text);
+const API_URL =
+  'https://api.easydown.org/api/v1/platforms/youtube/parse';
 
 export async function resolveVideo(query) {
-    if (!query?.trim()) {
-        throw new Error('Please enter a YouTube link or video name.');
-    }
+  query = String(query || '').trim();
 
-    if (isYouTubeUrl(query)) {
-        return {
-            url: query.trim(),
-            title: 'YouTube Video'
-        };
-    }
+  if (!query) throw new Error('Please provide a YouTube link or name.');
 
-    const result = await yts(query);
-    const video = result.videos?.[0];
-
-    if (!video?.url) {
-        throw new Error('No matching YouTube video found.');
-    }
-
+  if (/youtube\.com|youtu\.be/i.test(query)) {
     return {
-        url: video.url,
-        title: video.title
+      url: query,
+      title: 'YouTube Video'
     };
+  }
+
+  const result = await ytSearch(query);
+  const video = result.videos?.[0];
+
+  if (!video?.url) {
+    throw new Error('No matching YouTube video found.');
+  }
+
+  return {
+    url: video.url,
+    title: video.title
+  };
+}
+
+async function parseYouTube(url) {
+  if (!EASYDOWN_API_KEY || EASYDOWN_API_KEY.includes('PASTE_')) {
+    throw new Error('Add your EasyDown API token in yt.js.');
+  }
+
+  const response = await axios.post(
+    API_URL,
+    { url },
+    {
+      headers: {
+        Authorization: `Bearer ${EASYDOWN_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 60000
+    }
+  );
+
+  const body = response.data;
+
+  if (body?.status !== 200) {
+    throw new Error(body?.msg || 'EasyDown parsing failed.');
+  }
+
+  const media =
+    body?.data?.media ??
+    body?.data ??
+    body?.media;
+
+  if (!media) {
+    throw new Error('EasyDown returned no media information.');
+  }
+
+  return media;
+}
+
+async function downloadMedia(item, destination) {
+  if (!item?.url) throw new Error('Media URL is missing.');
+
+  const response = await axios.get(item.url, {
+    responseType: 'stream',
+    timeout: 120000,
+    maxRedirects: 5,
+    headers: {
+      ...item.headers,
+      'User-Agent': 'Mozilla/5.0'
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    const writer = fs.createWriteStream(destination);
+
+    response.data.pipe(writer);
+
+    writer.on('finish', resolve);
+    writer.on('error', reject);
+    response.data.on('error', reject);
+  });
+
+  if (!fs.existsSync(destination) || fs.statSync(destination).size === 0) {
+    throw new Error('Downloaded media file is empty.');
+  }
+}
+
+function mergeStreams(videoPath, audioPath, outputPath) {
+  return new Promise((resolve, reject) => {
+    ffmpeg()
+      .input(videoPath)
+      .input(audioPath)
+      .outputOptions([
+        '-map 0:v:0',
+        '-map 1:a:0',
+        '-c:v copy',
+        '-c:a aac',
+        '-movflags +faststart'
+      ])
+      .format('mp4')
+      .on('end', resolve)
+      .on('error', reject)
+      .save(outputPath);
+  });
 }
 
 export async function downloadVideo(url, videoInfo = {}) {
-    if (
-        !EASYDOWN_API_KEY ||
-        EASYDOWN_API_KEY === 'PASTE_YOUR_ed_live_TOKEN_HERE'
-    ) {
-        throw new Error('Add your EasyDown token inside plugins/yt.js.');
-    }
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'hassan-yt-')
+  );
 
-    const response = await axios.post(
-        API,
-        { url },
-        {
-            headers: {
-                Authorization: `Bearer ${EASYDOWN_API_KEY}`,
-                'Content-Type': 'application/json'
-            },
-            timeout: 60000
-        }
-    );
+  const videoPath = path.join(tempDir, 'video.m4s');
+  const audioPath = path.join(tempDir, 'audio.m4s');
+  const outputPath = path.join(tempDir, 'output.mp4');
 
-    const media =
-        response.data?.data?.media ??
-        response.data?.data;
+  try {
+    const media = await parseYouTube(url);
 
-    if (!media) {
-        throw new Error(
-            response.data?.msg || 'EasyDown returned no media.'
-        );
-    }
-
-    const videos = media.videos || [];
-
-    // Prefer an MP4 video that already includes audio
-    const video =
-        videos.find(v =>
-            v.url &&
-            v.hasAudio === true &&
-            v.mimeType === 'video/mp4'
-        ) ||
-        videos.find(v =>
-            v.url && v.hasAudio === true
-        );
+    const video = media.videos?.find(v => v?.url);
 
     if (!video) {
-        throw new Error(
-            'No video stream with audio was returned. Try another public video.'
-        );
+      throw new Error('No video stream found.');
     }
 
-    const download = await axios.get(video.url, {
-        responseType: 'arraybuffer',
-        timeout: 120000,
-        maxContentLength: MAX_SIZE,
-        maxBodyLength: MAX_SIZE,
-        headers: {
-            'User-Agent': 'Mozilla/5.0',
-            Referer: 'https://www.youtube.com/',
-            Origin: 'https://www.youtube.com',
-            ...(video.headers || {})
-        }
-    });
+    await downloadMedia(video, videoPath);
 
-    const buffer = Buffer.from(download.data);
+    let finalPath = videoPath;
+
+    if (video.hasAudio === false) {
+      const audio = media.audios?.find(a => a?.url);
+
+      if (!audio) {
+        throw new Error('A compatible audio track is required.');
+      }
+
+      await downloadMedia(audio, audioPath);
+
+      await mergeStreams(videoPath, audioPath, outputPath);
+
+      finalPath = outputPath;
+    }
+
+    const buffer = fs.readFileSync(finalPath);
 
     if (!buffer.length) {
-        throw new Error('Downloaded video is empty.');
-    }
-
-    if (buffer.length > MAX_SIZE) {
-        throw new Error('Video is larger than the 64 MB limit.');
-    }
-
-    if (
-        buffer.length < 12 ||
-        buffer.toString('ascii', 4, 8) !== 'ftyp'
-    ) {
-        throw new Error(
-            'The returned video is not an MP4 file.'
-        );
+      throw new Error('Final video is empty.');
     }
 
     return {
-        buffer,
-        title: media.title || videoInfo.title || 'YouTube Video'
+      buffer,
+      title: media.title || videoInfo.title || 'YouTube Video'
     };
-}
+  } finally {
+    fs.rmSync(tempDir, {
+      recursive: true,
+      force: true
+    });
+  }
+                                     }
