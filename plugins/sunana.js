@@ -167,7 +167,7 @@ async function geminiTts(clean) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Say warmly and sweetly: ${clean}` }] }],
+        contents: [{ parts: [{ text: `: ${clean}` }] }],
         generationConfig: {
           responseModalities: ['AUDIO'],
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
