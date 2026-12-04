@@ -8,23 +8,25 @@ export default {
     category: 'Admin',
     description: 'Sends deleted messages to bot DM',
     
-    async execute() {}, 
-    
+    // 👇 Yeh function menu mein show hone ke liye zaroori tha
+    async run({ reply }) {
+        await reply('🕵️‍♂️ *Anti-Delete is Active!*\n\nJab koi message delete karega, main aapko DM mein bata dunga.');
+    }, 
+
+    // 👇 Yeh function background mein kaam karega
     async onMessage(sock, m) {
         try {
-            // 🛡️ Sirf groups ke liye aur bot ke apne messages ignore karein
             if (!m.isGroup || m.key.fromMe) return;
 
             const botNumber = sock.user.id.split(':')[0] + '@s.whatsapp.net';
 
-            // 🚨 1. Check karein ke kya koi message delete hua hai (Protocol Message)
+            // 🚨 1. Check karein ke kya koi message delete hua hai
             const protocolMsg = m.message?.protocolMessage;
-            if (protocolMsg && protocolMsg.type === 0) { // Type 0 = REVOKE (Delete)
+            if (protocolMsg && protocolMsg.type === 0) { // Type 0 = Delete
                 
                 const deletedMsgId = protocolMsg.key.id;
                 const deletedBy = m.sender || m.participant;
 
-                // Agar humne us message ko cache mein save kiya hua hai
                 if (msgCache.has(deletedMsgId)) {
                     const originalMsg = msgCache.get(deletedMsgId);
                     
@@ -44,21 +46,19 @@ export default {
                                      `👥 *Group:* ${groupName}\n\n` +
                                      `👇 *Deleted Message:*`;
 
-                    // 1️⃣ Pehle info message bhejein
+                    // 1️⃣ Info message bhejein
                     await sock.sendMessage(botNumber, { 
                         text: infoText,
                         mentions: [senderJid, deletedBy]
                     });
 
-                    // 2️⃣ Phir original message bhejein
+                    // 2️⃣ Original message bhejein
                     const type = Object.keys(originalMsg.message || {})[0];
 
-                    // Agar Text message tha
                     if (type === 'conversation' || type === 'extendedTextMessage') {
                         const text = originalMsg.message.conversation || originalMsg.message.extendedTextMessage.text;
                         await sock.sendMessage(botNumber, { text: text });
                     } 
-                    // Agar Media (Image/Video/Audio/Sticker) tha
                     else if (['imageMessage', 'videoMessage', 'audioMessage', 'stickerMessage'].includes(type)) {
                         try {
                             const buffer = await downloadMediaMessage(originalMsg, 'buffer', {}, sock);
@@ -73,21 +73,20 @@ export default {
                                 await sock.sendMessage(botNumber, { sticker: buffer });
                             }
                         } catch (mediaErr) {
-                            await sock.sendMessage(botNumber, { text: `⚠️ [Media could not be downloaded: ${mediaErr.message}]` });
+                            await sock.sendMessage(botNumber, { text: `⚠️ [Media error]` });
                         }
                     }
                     
-                    // Cache se remove kar dein taake memory full na ho
                     msgCache.delete(deletedMsgId);
                 }
                 return;
             }
 
-            // 💾 2. Agar normal message hai, toh usko cache mein save karein
+            // 💾 2. Save message to cache
             if (m.message && !m.message.protocolMessage) {
                 msgCache.set(m.key.id, m);
                 
-                // 🧹 Memory management (Sirf aakhri 50 messages rakhein)
+                // Sirf aakhri 50 messages save rakhein
                 if (msgCache.size > 50) {
                     const firstKey = msgCache.keys().next().value;
                     msgCache.delete(firstKey);
