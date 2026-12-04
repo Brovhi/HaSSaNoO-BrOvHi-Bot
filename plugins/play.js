@@ -1,75 +1,43 @@
 import axios from 'axios';
-import yts from 'yt-search';
+
+// 👇 Aapki Jamendo Client ID
+const JAMENDO_CLIENT_ID = '21eb5ee6';
 
 export default {
-    name: 'play',
+    name: 'music',
     category: 'Downloader',
-    description: 'Download YouTube audio',
-    aliases: ['song', 'yta'],
+    description: 'Search and download music from Jamendo',
+    aliases: ['jamendo', 'song'],
     
-    async run({ m, message, msg, reply, sock, client, args, text }) {
+    async run({ m, message, msg, reply, sock, client, args }) {
         try {
             const msgObj = m || message || msg;
             const clientObj = sock || client;
             const chatId = msgObj?.chat || msgObj?.from || msgObj?.key?.remoteJid;
 
-            let query = args && args.length > 0 ? args.join(' ') : '';
-            if (!query) return await reply('⚠️ Example: .play Saiyaara');
+            const query = args.length > 0 ? args.join(' ') : '';
+            if (!query) return await reply('⚠️ Example: .music lofi chill');
 
-            await reply(`⏳ Processing "${query}"...`);
+            await reply(`🔍 Searching Jamendo for "${query}"...`);
 
-            let ytUrl = null;
-            let title = 'YouTube Audio';
-
-            // 🛡️ 1. Check Link or Name
-            if (query.includes('youtube.com') || query.includes('youtu.be')) {
-                ytUrl = query.split(' ').find(w => w.includes('http'));
-                title = 'YouTube Audio';
-            } else {
-                await reply(`🔍 Searching YouTube for "${query}"...`);
-                const search = await yts(query);
-                if (!search.videos || search.videos.length === 0) {
-                    throw new Error('Song not found on YouTube.');
-                }
-                ytUrl = search.videos[0].url;
-                title = search.videos[0].title;
+            // 🟢 Jamendo API Request
+            const apiUrl = `https://api.jamendo.com/v3.0/tracks/?client_id=${JAMENDO_CLIENT_ID}&format=json&limit=1&search=${encodeURIComponent(query)}&audioformat=mp32`;
+            
+            const res = await axios.get(apiUrl, { timeout: 15000 });
+            
+            if (!res.data || !res.data.results || res.data.results.length === 0) {
+                throw new Error('Song not found. Try a different keyword.');
             }
 
-            await reply(`⬇️ Downloading: ${title}...`);
+            const track = res.data.results[0];
+            const title = track.name;
+            const artist = track.artist_name;
+            const audioUrl = track.audio; // Direct MP3 link
+            const artwork = track.image; // Album art
 
-            let audioUrl = null;
+            if (!audioUrl) throw new Error('Audio URL not found.');
 
-            // 🟢 API 1: FabriTech (Naya API)
-            try {
-                const res1 = await axios.get(`https://api.fabri-tech.my.id/api/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                if (res1.data?.status && res1.data?.result?.url) {
-                    audioUrl = res1.data.result.url;
-                }
-            } catch (e) { console.log('FabriTech API Failed'); }
-
-            // 🟢 API 2: AgungDev (Backup)
-            if (!audioUrl) {
-                try {
-                    const res2 = await axios.get(`https://api.agungdev.biz.id/download/ytmp3?url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res2.data?.status && res2.data?.result?.url) {
-                        audioUrl = res2.data.result.url;
-                    }
-                } catch (e) { console.log('AgungDev API Failed'); }
-            }
-
-            // 🟢 API 3: Nexoracle (Aakhri Backup)
-            if (!audioUrl) {
-                try {
-                    const res3 = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(ytUrl)}`, { timeout: 20000 });
-                    if (res3.data?.status && (res3.data?.result?.url || res3.data?.result?.dlink)) {
-                        audioUrl = res3.data.result.url || res3.data.result.dlink;
-                    }
-                } catch (e) { console.log('Nexoracle API Failed'); }
-            }
-
-            if (!audioUrl) {
-                throw new Error('All download servers are currently blocked by YouTube. Try a different song.');
-            }
+            await reply(`⬇️ Downloading: ${title} by ${artist}...`);
 
             // 📥 Download Audio Buffer
             const audioRes = await axios.get(audioUrl, { 
@@ -80,20 +48,20 @@ export default {
 
             if (!buffer || buffer.length === 0) throw new Error('Downloaded audio is empty.');
 
-            // 🎵 Send Audio
             const safeTitle = title.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Audio';
 
+            // 🎵 Send Audio
             await clientObj.sendMessage(chatId, { 
                 audio: buffer, 
                 mimetype: 'audio/mpeg', 
                 fileName: `${safeTitle}.mp3`,
                 ptt: false,
-                caption: `🎵 *${title}*\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
+                caption: `🎵 *${title}*\n\n👤 *Artist:* ${artist}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`
             }, { quoted: msgObj });
 
         } catch (err) {
-            console.error('Play Error:', err.message);
-            await reply(`❌ *Failed to play!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
+            console.error('Jamendo Error:', err.message);
+            await reply(`❌ *Failed to fetch music!*\n\n*Reason:* ${err.message}\n\n> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`);
         }
     }
 };
