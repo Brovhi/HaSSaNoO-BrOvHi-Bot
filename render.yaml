@@ -1,0 +1,10 @@
+# One-click setup for the pair-code / QR website on Render (free plan).
+# Render -> New -> Blueprint -> pick this repo.
+services:
+  - type: web
+    name: hassan-pair
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node pair/server.js
+    healthCheckPath: /health
