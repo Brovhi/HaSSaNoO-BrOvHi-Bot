@@ -2,9 +2,10 @@
 # Render -> New -> Blueprint -> pick this repo.
 services:
   - type: web
-    name: hassan-pair
+    name: hassan-brovhi-pair
     runtime: node
     plan: free
     buildCommand: npm install
     startCommand: node pair/server.js
     healthCheckPath: /health
+    
