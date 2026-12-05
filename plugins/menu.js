@@ -1,98 +1,130 @@
-import { formatUptime } from '../lib/utils.js';
-
-const ORDER = ['general', 'download', 'tools', 'group', 'admin', 'ai', 'fun', 'islamic', 'utility', 'owner'];
-const ICONS = {
-  general: '🌐', download: '📥', tools: '🎨', group: '👥', admin: '🛡️',
-  ai: '🤖', fun: '🎮', islamic: '🕌', utility: '🧰', owner: '👑',
-};
-const rank = (c) => { const i = ORDER.indexOf(c.toLowerCase()); return i === -1 ? 99 : i; };
-// WhatsApp names can contain line breaks / symbols that break the layout.
-const cleanName = (n = '') => n.replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 25);
-// Banner shown above the menu. Override with the MENU_IMAGE config var, or set to '' for text only.
-const IMAGE = process.env.MENU_IMAGE ?? 'https://i.ibb.co/kVSm2NnX/jawadmd.jpg';
-const LINE = '──────────────';
-
-function access(p) {
-  if (p.owner) return '👑 Owner only';
-  if (p.admin) return '🛡️ Group admins';
-  if (p.group) return '👥 Groups only';
-  return '✅ Everyone';
-}
-
-/** ".menu play" -> detail card for one command */
-function detailCard(p, prefix) {
-  const aliases = (p.aliases || []).map((a) => prefix + a).join(', ') || '—';
-  return (
-    `╭─❖ *${prefix}${p.name.toUpperCase()}* ❖\n` +
-    `│ 📝 ${p.description || '—'}\n` +
-    `│ 💡 Usage: ${p.usage || prefix + p.name}\n` +
-    `│ 🔁 Aliases: ${aliases}\n` +
-    `│ 🔐 Access: ${access(p)}\n` +
-    `╰${LINE}❖`
-  );
-}
-
 export default {
   name: 'menu',
-  aliases: ['help', 'commands', 'list'],
   category: 'General',
-  description: 'Show all commands',
-  usage: '.menu  or  .menu <command>',
+  description: 'Premium dynamic bot menu',
+  aliases: ['help', 'commands'],
 
   async run(ctx) {
-    const { reply, plugins, prefix, config, args, sock, jid, msg, pushName } = ctx;
-    const runnable = plugins.filter((p) => typeof p.run === 'function' && !p.hidden);
+    const {
+      sock,
+      jid,
+      reply,
+      plugins = [],
+      prefix = '.',
+      config = {},
+      pushName = 'User'
+    } = ctx;
 
-    // ── .menu <command> ──
-    if (args[0]) {
-      const q = args[0].toLowerCase().replace(prefix, '');
-      const p = runnable.find((x) => x.name === q || (x.aliases || []).includes(q));
-      return reply(p ? detailCard(p, prefix) : `❌ No command named *${q}*. Type *${prefix}menu* to see all commands.`);
+    const BOT_IMAGE =
+      'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i';
+
+    const botName = config.botName || 'HaSSaNoO BrOvHi MD';
+
+    // Exclude hidden and invalid plugins.
+    const visiblePlugins = plugins.filter(plugin =>
+      plugin &&
+      plugin.name &&
+      plugin.hidden !== true
+    );
+
+    // Group commands dynamically by category.
+    const categories = new Map();
+
+    for (const plugin of visiblePlugins) {
+      const category =
+        typeof plugin.category === 'string' &&
+        plugin.category.trim()
+          ? plugin.category.trim()
+          : 'Other';
+
+      if (!categories.has(category)) {
+        categories.set(category, []);
+      }
+
+      categories.get(category).push(plugin);
     }
 
-    // ── group by category ──
-    const cats = {};
-    for (const p of runnable) (cats[p.category || 'General'] ||= []).push(p);
-    const names = Object.keys(cats).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    const pad = (value, width = 22) => {
+      const text = String(value);
+      return text.length >= width
+        ? text
+        : text + ' '.repeat(width - text.length);
+    };
 
-    const header =
-      `╔════════════════════╗\n` +
-      `   ✨ *${config.botName.toUpperCase()}* ✨\n` +
-      `╚════════════════════╝\n\n` +
-      `👋 Hello, *${cleanName(pushName) || 'there'}*!\n\n` +
-      `╭─❖ *BOT INFO* ❖\n` +
-      `│ 👑 Owner: ${config.ownerName}\n` +
-      `│ 🔰 Prefix: [ ${prefix} ]\n` +
-      `│ ⏱️ Uptime: ${formatUptime(process.uptime())}\n` +
-      `│ 📦 Commands: ${runnable.length}\n` +
-      `╰${LINE}❖`;
+    const lines = [];
 
-    const list =
-      names
-        .map((c) => {
-          const rows = cats[c]
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .map((p) => `│ ➤ ${prefix}${p.name}`)
-            .join('\n');
-          return `╭─❖ ${ICONS[c.toLowerCase()] || '📁'} *${c.toUpperCase()}* ❖\n${rows}\n╰${LINE}❖`;
-        })
-        .join('\n\n') +
-      `\n\n💡 Type *${prefix}menu <command>* for details.\n_Powered by ${config.ownerName}_`;
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('       ✦  WELCOME  ✦');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('');
+    lines.push(`👑 *${botName}*`);
+    lines.push(`👤 User      : ${pushName || 'User'}`);
+    lines.push(`⚡ Prefix    : ${prefix}`);
+    lines.push(`🧩 Plugins   : ${visiblePlugins.length}`);
+    lines.push(`📂 Categories: ${categories.size}`);
+    lines.push('');
+    lines.push('╭─────── ❖ COMMAND CENTER ❖ ───────╮');
 
-    // ── send: banner image + menu (single message if it fits, otherwise two) ──
-    if (IMAGE) {
+    const sortedCategories = [...categories.entries()]
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    for (const [category, categoryPlugins] of sortedCategories) {
+      lines.push('');
+      lines.push(`╭─❖ 「 ${category.toUpperCase()} 」`);
+      lines.push('│');
+
+      categoryPlugins.sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+
+      const commands = categoryPlugins.map(plugin => {
+        const crown = plugin.owner === true ? ' 👑' : '';
+        return `${prefix}${plugin.name}${crown}`;
+      });
+
+      // Two commands per line.
+      for (let i = 0; i < commands.length; i += 2) {
+        const left = commands[i];
+        const right = commands[i + 1] || '';
+
+        lines.push(
+          `│  ${pad(left, 22)}${right}`
+        );
+      }
+
+      lines.push('╰──────────────❖');
+    }
+
+    lines.push('');
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('       ✦ BOT STATUS ✦');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('');
+    lines.push(`⚡ Fast • Dynamic • Powerful`);
+    lines.push(`📌 Total Commands: ${visiblePlugins.length}`);
+    lines.push('');
+    lines.push('> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑');
+
+    const caption = lines.join('\n');
+
+    try {
+      await sock.sendMessage(
+        jid,
+        {
+          image: { url: BOT_IMAGE },
+          caption,
+          mimetype: 'image/jpeg'
+        },
+        { quoted: ctx.msg }
+      );
+    } catch (error) {
+      console.error('MENU IMAGE ERROR:', error);
+
       try {
-        const full = `${header}\n\n${list}`;
-        if (full.length <= 1000) {
-          return await sock.sendMessage(jid, { image: { url: IMAGE }, caption: full }, { quoted: msg });
-        }
-        await sock.sendMessage(jid, { image: { url: IMAGE }, caption: header }, { quoted: msg });
-        return await reply(list);
-      } catch (e) {
-        console.error('[menu] image failed, sending text:', e?.message);
+        await reply(caption);
+      } catch (fallbackError) {
+        console.error('MENU FALLBACK ERROR:', fallbackError);
       }
     }
-    await reply(`${header}\n\n${list}`);
-  },
+  }
 };
-      
