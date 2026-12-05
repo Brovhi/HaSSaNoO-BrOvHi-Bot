@@ -62,8 +62,7 @@ export default {
                 throw new Error('Video URL is missing.');
             }
 
-            await reply('⬇️ ᴠɪᴅᴇᴏ ғᴏᴜɴᴅ! ᴅᴏᴡɴʟᴏᴀᴅɪɴɢ ᴡɪᴛʜ ʙʀᴏᴠʜɪ... ⚡
-...');
+            await reply('⬇️ ᴠɪᴅᴇᴏ ғᴏᴜɴᴅ! ᴅᴏᴡɴʟᴏᴀᴅɪɴɢ ᴡɪᴛʜ ʙʀᴏᴠʜɪ...⚡...');
 
             const download = await axios.get(video.url, {
                 responseType: 'arraybuffer',
