@@ -7,6 +7,7 @@ export default {
   async run(ctx) {
     const {
       sock,
+      msg,
       jid,
       reply,
       plugins = [],
@@ -15,19 +16,16 @@ export default {
       pushName = 'User'
     } = ctx;
 
-    const BOT_IMAGE =
-      'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i';
+    const BOT_IMAGE = 'https://imgsharehub.com/i/8qq1yffb.webp';
 
     const botName = config.botName || 'HaSSaNoO BrOvHi MD';
 
-    // Exclude hidden and invalid plugins.
     const visiblePlugins = plugins.filter(plugin =>
       plugin &&
       plugin.name &&
       plugin.hidden !== true
     );
 
-    // Group commands dynamically by category.
     const categories = new Map();
 
     for (const plugin of visiblePlugins) {
@@ -44,26 +42,19 @@ export default {
       categories.get(category).push(plugin);
     }
 
-    const pad = (value, width = 22) => {
-      const text = String(value);
-      return text.length >= width
-        ? text
-        : text + ' '.repeat(width - text.length);
-    };
-
     const lines = [];
 
-    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━━━╮');
     lines.push('       ✦  WELCOME  ✦');
-    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━━━╯');
     lines.push('');
     lines.push(`👑 *${botName}*`);
-    lines.push(`👤 User      : ${pushName || 'User'}`);
-    lines.push(`⚡ Prefix    : ${prefix}`);
-    lines.push(`🧩 Plugins   : ${visiblePlugins.length}`);
-    lines.push(`📂 Categories: ${categories.size}`);
+    lines.push(`👤 User       : ${pushName || 'User'}`);
+    lines.push(`⚡ Prefix     : ${prefix}`);
+    lines.push(`🧩 Plugins    : ${visiblePlugins.length}`);
+    lines.push(`📂 Categories : ${categories.size}`);
     lines.push('');
-    lines.push('╭─────── ❖ COMMAND CENTER ❖ ───────╮');
+    lines.push('╭────── ❖ COMMAND CENTER ❖ ──────╮');
 
     const sortedCategories = [...categories.entries()]
       .sort(([a], [b]) => a.localeCompare(b));
@@ -71,7 +62,6 @@ export default {
     for (const [category, categoryPlugins] of sortedCategories) {
       lines.push('');
       lines.push(`╭─❖ 「 ${category.toUpperCase()} 」`);
-      lines.push('│');
 
       categoryPlugins.sort((a, b) =>
         a.name.localeCompare(b.name)
@@ -82,13 +72,12 @@ export default {
         return `${prefix}${plugin.name}${crown}`;
       });
 
-      // Two commands per line.
       for (let i = 0; i < commands.length; i += 2) {
         const left = commands[i];
         const right = commands[i + 1] || '';
 
         lines.push(
-          `│  ${pad(left, 22)}${right}`
+          `│  ${left.padEnd(23)}${right}`
         );
       }
 
@@ -96,11 +85,11 @@ export default {
     }
 
     lines.push('');
-    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━━━╮');
     lines.push('       ✦ BOT STATUS ✦');
-    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━━━╯');
     lines.push('');
-    lines.push(`⚡ Fast • Dynamic • Powerful`);
+    lines.push('⚡ Fast • Dynamic • Powerful');
     lines.push(`📌 Total Commands: ${visiblePlugins.length}`);
     lines.push('');
     lines.push('> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑');
@@ -112,19 +101,14 @@ export default {
         jid,
         {
           image: { url: BOT_IMAGE },
-          caption,
-          mimetype: 'image/jpeg'
+          mimetype: 'image/webp',
+          caption
         },
-        { quoted: ctx.msg }
+        { quoted: msg }
       );
     } catch (error) {
       console.error('MENU IMAGE ERROR:', error);
-
-      try {
-        await reply(caption);
-      } catch (fallbackError) {
-        console.error('MENU FALLBACK ERROR:', fallbackError);
-      }
+      await reply(caption);
     }
   }
 };
