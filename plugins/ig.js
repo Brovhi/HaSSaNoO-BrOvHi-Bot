@@ -1,10 +1,9 @@
 import axios from 'axios';
 
-const EASYDOWN_API_KEY = process.env.ed_live_Y8MfB-X4BABNS-pkrdDqZCMN2IKBEyvCVFnjH2_jKM0;
+// 🔑 PASTE YOUR REAL EASYDOWN TOKEN BETWEEN THE QUOTES
+const EASYDOWN_API_KEY = 'ed_live_Y8MfB-X4BABNS-pkrdDqZCMN2IKBEyvCVFnjH2_jKM0';
 
-const API =
-    'https://api.easydown.org/api/v1/platforms/instagram/parse';
-
+const API = 'https://api.easydown.org/api/v1/platforms/instagram/parse';
 const MAX_SIZE = 64 * 1024 * 1024;
 
 export default {
@@ -18,110 +17,52 @@ export default {
         try {
             const url = args?.[0]?.trim();
 
-            if (!url) {
-                return reply('📸 ᴜsᴀɢᴇ: *.ig <instagram_url>*');
-            }
-
-            let parsedUrl;
-
-            try {
-                parsedUrl = new URL(url);
-            } catch {
-                return reply('❌ ᴘʟᴇᴀsᴇ ᴘʀᴏᴠɪᴅᴇ ᴀ ᴠᴀʟɪᴅ ɪɴsᴛᴀɢʀᴀᴍ ʟɪɴᴋ.');
+            if (!url || !/^https?:\/\/(www\.)?instagram\.com\/(reel|reels|p|tv)\//i.test(url)) {
+                return reply('📸 Usage: .ig <instagram_url>');
             }
 
             if (
-                !['instagram.com', 'www.instagram.com', 'm.instagram.com'].includes(
-                    parsedUrl.hostname.toLowerCase()
-                ) ||
-                !/^\/(reel|reels|p|tv)\//i.test(parsedUrl.pathname)
+                !EASYDOWN_API_KEY ||
+                EASYDOWN_API_KEY === 'PASTE_YOUR_ed_live_TOKEN_HERE'
             ) {
-                return reply('❌ ᴛʜɪs ɪs ɴᴏᴛ ᴀ sᴜᴘᴘᴏʀᴛᴇᴅ ɪɴsᴛᴀɢʀᴀᴍ ʟɪɴᴋ.');
+                return reply('❌ Please add your EasyDown API token inside plugins/ig.js.');
             }
 
-            if (!EASYDOWN_API_KEY) {
-                return reply('❌ ᴇᴀsʏᴅᴏᴡɴ ᴀᴘɪ ᴛᴏᴋᴇɴ ɪs ɴᴏᴛ ᴄᴏɴғɪɢᴜʀᴇᴅ.');
-            }
+            await reply('⏳ Fetching Instagram video...');
 
-            await reply('⏳ ʙʀᴏᴠʜɪ ɪs ғᴇᴛᴄʜɪɴɢ ʏᴏᴜʀ ɪɴsᴛᴀɢʀᴀᴍ ᴠɪᴅᴇᴏ...');
-
-            let response;
-
-            try {
-                response = await axios.post(
-                    API,
-                    { url },
-                    {
-                        headers: {
-                            Authorization: `Bearer ${EASYDOWN_API_KEY}`,
-                            'Content-Type': 'application/json'
-                        },
-                        timeout: 60000
-                    }
-                );
-            } catch (error) {
-                const status = error.response?.status;
-
-                if (status === 402) {
-                    throw new Error(
-                        'EasyDown requires credits or payment. Check your API account balance.'
-                    );
+            const response = await axios.post(
+                API,
+                { url },
+                {
+                    headers: {
+                        Authorization: `Bearer ${EASYDOWN_API_KEY}`,
+                        'Content-Type': 'application/json'
+                    },
+                    timeout: 60000
                 }
+            );
 
-                if (status === 401 || status === 403) {
-                    throw new Error(
-                        'EasyDown rejected the API token. Check your token.'
-                    );
-                }
+            const media = response.data?.data?.media;
 
-                if (status === 429) {
-                    throw new Error(
-                        'Too many requests. Please try again later.'
-                    );
-                }
-
-                throw new Error(
-                    error.response?.data?.message ||
-                    error.response?.data?.msg ||
-                    error.message ||
-                    'EasyDown request failed.'
-                );
+            if (!media) {
+                throw new Error(response.data?.msg || 'No media returned.');
             }
 
-            const data = response.data?.data;
-            const media = data?.media || data;
-
-            if (
-                response.data?.status >= 400 ||
-                response.data?.success === false ||
-                !media
-            ) {
-                throw new Error(
-                    response.data?.msg ||
-                    response.data?.message ||
-                    'No media returned by EasyDown.'
-                );
-            }
-
-            const videos = Array.isArray(media.videos)
-                ? media.videos
-                : [];
+            const videos = media.videos || [];
 
             if (!videos.length) {
                 throw new Error('No video found in this Instagram post.');
             }
 
             const video =
-                videos.find(v => v?.hasAudio === true && v?.url) ||
-                videos.find(v => v?.url);
+                videos.find(v => v.hasAudio && v.url) ||
+                videos.find(v => v.url);
 
             if (!video?.url) {
                 throw new Error('Video URL is missing.');
             }
 
-            await reply(
-                '👑 ⬇️ ᴠɪᴅᴇᴏ ғᴏᴜɴᴅ! ᴅᴏᴡɴʟᴏᴀᴅɪɴɢ ᴡɪᴛʜ ʙʀᴏᴠʜɪ... ⚡'
-            );
+            await reply('⬇️ Video found! Downloading...');
 
             const download = await axios.get(video.url, {
                 responseType: 'arraybuffer',
@@ -151,23 +92,21 @@ export default {
                 throw new Error('Downloaded file is not a valid MP4.');
             }
 
-            const title = String(
-                media.title || 'Instagram Reel'
-            ).slice(0, 300);
+            const title = media.title || 'Instagram Reel';
 
             await sock.sendMessage(
                 jid,
                 {
                     video: buffer,
                     mimetype: 'video/mp4',
-                    fileName: 'BrOvhi-Instagram.mp4',
+                    fileName: 'instagram-reel.mp4',
                     caption:
                         `╭━━〔 📸 INSTAGRAM DOWNLOADER 〕━━╮\n\n` +
-                        `🎬 *Title:* ${title}\n` +
+                        `🎬 *Title:* ${title.slice(0, 300)}\n` +
                         `📦 *Quality:* ${video.quality || 'Original'}\n` +
                         `🔊 *Audio:* ${video.hasAudio ? 'Yes' : 'No'}\n` +
                         `✅ *Status:* Downloaded Successfully\n\n` +
-                        `👑 ᴘᴏᴡᴇʀᴇᴅ ʙʏ ʙʀᴏᴠʜɪ\n` +
+                        `👑 Powered by HaSSaN BrOvHi MD\n` +
                         `╰━━━━━━━━━━━━━━━━━━━━╯`
                 },
                 { quoted: msg }
@@ -182,11 +121,10 @@ export default {
             );
 
             await reply(
-                `❌ *ɪɴsᴛᴀɢʀᴀᴍ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ*\n\n` +
-                `⚠️ ${error.message}\n\n` +
-                `👑 ʙʀᴏᴠʜɪ`
+                `❌ *Instagram Download Failed*\n\n` +
+                `${error.response?.data?.message || error.message}\n\n` +
+                `👑 HaSSaN BrOvHi MD`
             );
         }
     }
 };
-                
