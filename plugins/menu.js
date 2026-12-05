@@ -1,136 +1,131 @@
 export default {
   name: 'menu',
   category: 'General',
+  description: 'Premium dynamic bot menu',
   aliases: ['help', 'commands'],
-  description: 'Display the dynamic bot menu',
-  usage: '.menu',
 
   async run(ctx) {
     const {
       sock,
-      msg,
       jid,
       reply,
       plugins = [],
       prefix = '.',
       config = {},
-      pushName = 'User',
+      pushName = 'User'
     } = ctx;
 
     const BOT_IMAGE =
-      'https://res.cloudinary.com/dtz0urit6/image/upload/q_auto:best,f_jpg/cloudinary-tools-uploads/ggvi20mjk7ffyq8gwr2i';
+      'https://imgsharehub.com/i/8qq1yffb.webp';
+
+    const botName = config.botName || 'HaSSaNoO BrOvHi MD';
+
+    // Exclude hidden and invalid plugins.
+    const visiblePlugins = plugins.filter(plugin =>
+      plugin &&
+      plugin.name &&
+      plugin.hidden !== true
+    );
+
+    // Group commands dynamically by category.
+    const categories = new Map();
+
+    for (const plugin of visiblePlugins) {
+      const category =
+        typeof plugin.category === 'string' &&
+        plugin.category.trim()
+          ? plugin.category.trim()
+          : 'Other';
+
+      if (!categories.has(category)) {
+        categories.set(category, []);
+      }
+
+      categories.get(category).push(plugin);
+    }
+
+    const pad = (value, width = 22) => {
+      const text = String(value);
+      return text.length >= width
+        ? text
+        : text + ' '.repeat(width - text.length);
+    };
+
+    const lines = [];
+
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('       ✦  WELCOME  ✦');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('');
+    lines.push(`👑 *${botName}*`);
+    lines.push(`👤 User      : ${pushName || 'User'}`);
+    lines.push(`⚡ Prefix    : ${prefix}`);
+    lines.push(`🧩 Plugins   : ${visiblePlugins.length}`);
+    lines.push(`📂 Categories: ${categories.size}`);
+    lines.push('');
+    lines.push('╭─────── ❖ COMMAND CENTER ❖ ───────╮');
+
+    const sortedCategories = [...categories.entries()]
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    for (const [category, categoryPlugins] of sortedCategories) {
+      lines.push('');
+      lines.push(`╭─❖ 「 ${category.toUpperCase()} 」`);
+      lines.push('│');
+
+      categoryPlugins.sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+
+      const commands = categoryPlugins.map(plugin => {
+        const crown = plugin.owner === true ? ' 👑' : '';
+        return `${prefix}${plugin.name}${crown}`;
+      });
+
+      // Two commands per line.
+      for (let i = 0; i < commands.length; i += 2) {
+        const left = commands[i];
+        const right = commands[i + 1] || '';
+
+        lines.push(
+          `│  ${pad(left, 22)}${right}`
+        );
+      }
+
+      lines.push('╰──────────────❖');
+    }
+
+    lines.push('');
+    lines.push('╭━━━━━━━━━━━━━━━━━━━━━━╮');
+    lines.push('       ✦ BOT STATUS ✦');
+    lines.push('╰━━━━━━━━━━━━━━━━━━━━━━╯');
+    lines.push('');
+    lines.push(`⚡ Fast • Dynamic • Powerful`);
+    lines.push(`📌 Total Commands: ${visiblePlugins.length}`);
+    lines.push('');
+    lines.push('> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑');
+
+    const caption = lines.join('\n');
 
     try {
-      // Validate plugin list
-      const pluginList = Array.isArray(plugins) ? plugins : [];
-
-      // Filter hidden or invalid plugins
-      const visiblePlugins = pluginList.filter(
-        (plugin) =>
-          plugin &&
-          typeof plugin.name === 'string' &&
-          plugin.name.trim() &&
-          plugin.hidden !== true
-      );
-
-      // Group plugins dynamically by category
-      const categories = new Map();
-
-      for (const plugin of visiblePlugins) {
-        const category =
-          typeof plugin.category === 'string' && plugin.category.trim()
-            ? plugin.category.trim()
-            : 'Other';
-
-        if (!categories.has(category)) {
-          categories.set(category, []);
-        }
-
-        categories.get(category).push(plugin);
-      }
-
-      // Sort categories and commands alphabetically
-      const sortedCategories = [...categories.entries()].sort(
-        ([a], [b]) => a.localeCompare(b)
-      );
-
-      for (const [, commands] of sortedCategories) {
-        commands.sort((a, b) => a.name.localeCompare(b.name));
-      }
-
-      // Build menu caption
-      const botName = config.botName || 'HaSSaNoO BrOvHi MD';
-      const totalPlugins = visiblePlugins.length;
-
-      const lines = [
-        '╭━━━〔 👑 *BOT MENU* 〕━━━╮',
-        '',
-        `┃ 🤖 *Bot:* ${botName}`,
-        `┃ 👤 *User:* ${pushName}`,
-        `┃ ⚡ *Prefix:* ${prefix}`,
-        `┃ 📦 *Plugins:* ${totalPlugins}`,
-        '',
-        '╰━━━━━━━━━━━━━━━━━━━━╯',
-      ];
-
-      for (const [category, commands] of sortedCategories) {
-        lines.push('');
-        lines.push(`╭─❖ *${category.toUpperCase()}*`);
-
-        // Display two commands per line
-        for (let i = 0; i < commands.length; i += 2) {
-          const first = commands[i];
-          const second = commands[i + 1];
-
-          const firstName = `${first.owner === true ? '👑 ' : ''}${prefix}${first.name}`;
-          const secondName = second
-            ? `${second.owner === true ? '👑 ' : ''}${prefix}${second.name}`
-            : '';
-
-          lines.push(
-            second
-              ? `│ ${firstName}  •  ${secondName}`
-              : `│ ${firstName}`
-          );
-        }
-
-        lines.push('╰──────────────❖');
-      }
-
-      lines.push('');
-      lines.push('> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑');
-
-      const caption = lines.join('\n');
-
-      // Send menu image with caption
       await sock.sendMessage(
         jid,
         {
           image: { url: BOT_IMAGE },
           caption,
+          mimetype: 'image/jpeg'
         },
-        { quoted: msg }
+        { quoted: ctx.msg }
       );
-
     } catch (error) {
-      console.error('[MENU PLUGIN ERROR]', error);
+      console.error('MENU IMAGE ERROR:', error);
 
-      // Fallback: send text menu if image sending fails
       try {
-        const fallback = [
-          '╭━━━〔 👑 *BOT MENU* 〕━━━╮',
-          `┃ 🤖 *Bot:* ${config?.botName || 'HaSSaNoO BrOvHi MD'}`,
-          `┃ 👤 *User:* ${pushName || 'User'}`,
-          `┃ ⚡ *Prefix:* ${prefix || '.'}`,
-          '╰━━━━━━━━━━━━━━━━━━━━╯',
-          '',
-          '> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑',
-        ].join('\n');
-
-        await reply(fallback);
+        await reply(caption);
       } catch (fallbackError) {
-        console.error('[MENU FALLBACK ERROR]', fallbackError);
+        console.error('MENU FALLBACK ERROR:', fallbackError);
       }
     }
-  },
+  }
 };
+      
