@@ -87,9 +87,17 @@ const isOwnerish = (msg) => senderUsers(msg).some((u) => ownerUsers().has(u));
 const botMode = () =>
   db.getGroup('global:bot').mode ?? (String(process.env.MODE).toLowerCase() === 'private' ? 'private' : 'public');
 
+// Finds the Gemini key even if it was saved in Heroku under a different Config Var name.
+function geminiKey() {
+  const direct = process.env.GEMINI_API_KEY || process.env.SUNANA_GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  if (direct) return String(direct).trim();
+  const found = Object.entries(process.env).find(([k, v]) => /GEMINI|SUNANA|GOOGLE/i.test(k) && /^(AIza|AQ\.)/.test(String(v).trim()));
+  return found ? String(found[1]).trim() : '';
+}
+
 // ── Gemini ───────────────────────────────────────────────────
 async function askSunana(history, voice = false) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = geminiKey();
   if (!apiKey) throw new Error('Missing GEMINI_API_KEY in Heroku Config Vars.');
 
   const contents = history.map((m) => ({
@@ -161,7 +169,7 @@ function toOpus(input, inputArgs) {
 }
 
 async function geminiTts(clean) {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = geminiKey();
   if (!apiKey) throw new Error('Missing GEMINI_API_KEY');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent`;
   let res, data;
@@ -388,4 +396,3 @@ export default {
     }
   },
 };
-                         
