@@ -8,8 +8,8 @@
 
 ---
 
-[![PAIR CODE](https://img.shields.io/badge/PAIR%20CODE-7C3AED?style=for-the-badge&logo=whatsapp&logoColor=white)](https://YOUR-PAIR-APP.herokuapp.com)
-[![SCAN QR](https://img.shields.io/badge/SCAN%20QR-0F172A?style=for-the-badge)](https://YOUR-PAIR-APP.herokuapp.com/qr)
+[![PAIR CODE](https://img.shields.io/badge/PAIR%20CODE-7C3AED?style=for-the-badge&logo=whatsapp&logoColor=white)]([https://YOUR-PAIR-APP.herokuapp.com](https://hassanmdbot-7f9fee1476f4.herokuapp.com/))
+[![SCAN QR](https://img.shields.io/badge/SCAN%20QR-0F172A?style=for-the-badge)](https://hassanmdbot-7f9fee1476f4.herokuapp.com/)
 
 [![DEPLOY HASSAN BROVHI MD](https://img.shields.io/badge/DEPLOY%20HASSAN%20BROVHI%20MD-C9A227?style=for-the-badge&logo=heroku&logoColor=white)](https://heroku.com/deploy?template=https://github.com/Brovhi/HaSSaNoO-BrOvHi-Bot)
 
