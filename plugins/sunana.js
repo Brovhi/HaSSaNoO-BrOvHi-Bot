@@ -375,7 +375,7 @@ export default {
         console.error('[Sunana Error]', error.message);
         sentError = true;
         // Don't stay silent: the owner sees the reason, everyone else a friendly line.
-        const detail = isOwnerish(msg) ? `\n\n_${String(error.message).slice(0, 160)}_` : '';
+        const detail = `\n\n_${String(error.message).slice(0, 160)}_`; // TEMP: shows the real reason to everyone
         await sock
           .sendMessage(jid, { text: `${TAG}\n\nSorry, I couldn't think of an answer right now 💗${detail}` }, { quoted: msg })
           .catch(() => {});
@@ -388,4 +388,4 @@ export default {
     }
   },
 };
-    
+                         
