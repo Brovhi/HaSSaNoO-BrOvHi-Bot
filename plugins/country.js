@@ -3,7 +3,7 @@ export default {
     category: 'Tools',
     description: 'Get information about any country',
     aliases: ['nation'],
-    usage: '.country <name>',
+    usage: '.country Pakistan',
     async run({ sock, msg, jid, args, reply }) {
         try {
             const name = args.join(' ');
@@ -26,6 +26,8 @@ export default {
             } else {
                 await reply(caption);
             }
-        } catch (err) { await reply(`❌ *Error:* ${err.message}`); }
+        } catch (err) {
+            await reply(`❌ *Error:* ${err.message}`);
+        }
     }
 };
