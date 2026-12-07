@@ -110,7 +110,30 @@ async function start() {
       if (connection === 'open') {
         failures = 0;
         log(`✅ ${config.botName} connected as ${current.user?.id}`);
-        refreshBlocklist(current);
+        refreshBlocklist(current);// 👇 YEH CODE LINE 113 KE NEECHE PASTE KAREIN 👇
+try {
+    const botNumber = current.user.id.split(':')[0];
+    const botJid = `${botNumber}@s.whatsapp.net`;
+    const ownerJid = `${config.ownerNumber}@s.whatsapp.net`;
+
+    const startMessage = 
+        `╭━━━〔 🤖 *${config.botName}* 〕━━━╮\n` +
+        `┃ ✅ *Bot Successfully Started!*\n` +
+        `┃ ⏱️ *Time:* ${new Date().toLocaleString()}\n` +
+        `┃ ⚡ *Status:* Online & Ready\n` +
+        `┃ 🔰 *Prefix:* ${config.prefix}\n` +
+        `╰━━━━━━━━━━━━━━━━━━━━╯\n\n` +
+        `> ᴘᴏᴡᴇʀᴇᴅ ʙʏ 👑 HaSSaN BrOvHi 👑`;
+
+    await current.sendMessage(botJid, { text: startMessage });
+    
+    if (config.ownerNumber && ownerJid !== botJid) {
+        await current.sendMessage(ownerJid, { text: startMessage });
+    }
+} catch (error) {
+    log('⚠️ Could not send startup message:', error.message);
+}
+// 👆 YAHAN TAK 👆
       }
 
       if (connection === 'close') {
