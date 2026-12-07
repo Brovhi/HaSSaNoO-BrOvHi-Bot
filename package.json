@@ -9,7 +9,7 @@
     "pair": "node pair/server.js"
   },
   "engines": {
-    "node": "20.x"
+    "node": "26.x"
   },
   "dependencies": {
     "@distube/ytdl-core": "^4.14.4",
