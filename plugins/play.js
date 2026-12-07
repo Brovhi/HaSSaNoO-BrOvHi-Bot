@@ -1,30 +1,15 @@
 import axios from 'axios';
 import ytSearch from 'yt-search';
-import ffmpeg from 'fluent-ffmpeg';
-import ffmpegPath from 'ffmpeg-static';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 
-ffmpeg.setFfmpegPath(ffmpegPath);
-
-// 🔐 Heroku Config Vars se API key uthayen
-const EASYDOWN_API_KEY = process.env.EASYDOWN_API_KEY || 'ed_live_omGE0w0QM05naZiGjmLnZ91XJOq357loEYSo00rT55Q'; // <-- Ise foran Heroku mein shift karein
-const API_URL = 'https://api.easydown.org/api/v1/platforms/youtube/parse';
-
-function cleanName(name) {
-  return String(name || 'song')
-    .replace(/[\\/:*?"<>|]/g, '')
-    .slice(0, 100);
-}
-
-// 🧠 SMART SEARCH LOGIC
+// 🧠 SMART SEARCH LOGIC (Aapka diya hua)
 function findBestMatch(videos, query) {
+    if (!videos || videos.length === 0) return null;
+    
     let bestVideo = videos[0];
     let bestScore = -999;
     const queryLower = query.toLowerCase();
 
-    for (const vid of videos.slice(0, 10)) { // Top 10 check karein
+    for (const vid of videos.slice(0, 10)) {
         let score = 0;
         const titleLower = vid.title.toLowerCase();
 
@@ -46,14 +31,14 @@ function findBestMatch(videos, query) {
         if (titleLower.includes('live')) score -= 30;
         if (titleLower.includes('shorts')) score -= 100;
 
-        // 4. Views ko count karein (zayada views = asli gaana)
+        // 4. Views
         let views = 0;
         if (typeof vid.views === 'string') {
             views = parseInt(vid.views.replace(/,/g, '')) || 0;
         } else if (typeof vid.views === 'number') {
             views = vid.views;
         }
-        score += (views / 10000000); // Har 10 Million views par 1 point
+        score += (views / 10000000); 
 
         if (score > bestScore) {
             bestScore = score;
@@ -63,140 +48,93 @@ function findBestMatch(videos, query) {
     return bestVideo;
 }
 
-async function downloadFile(item, destination) {
-  if (!item?.url) throw new Error('Media URL missing.');
-
-  const response = await axios.get(item.url, {
-    responseType: 'stream',
-    timeout: 120000,
-    maxRedirects: 5,
-    headers: { ...(item.headers || {}), 'User-Agent': 'Mozilla/5.0' }
-  });
-
-  await new Promise((resolve, reject) => {
-    const writer = fs.createWriteStream(destination);
-    response.data.pipe(writer);
-    writer.on('finish', resolve);
-    writer.on('error', reject);
-    response.data.on('error', reject);
-  });
-
-  if (!fs.existsSync(destination) || fs.statSync(destination).size === 0) {
-    throw new Error('Downloaded file is empty.');
-  }
-}
-
-function convertToMp3(input, output) {
-  return new Promise((resolve, reject) => {
-    ffmpeg(input)
-      .noVideo()
-      .audioCodec('libmp3lame')
-      .audioBitrate(128)
-      .format('mp3')
-      .on('end', resolve)
-      .on('error', reject)
-      .save(output);
-  });
-}
-
-async function getAudio(media, directory) {
-  const audioPath = path.join(directory, 'audio-source');
-  const videoPath = path.join(directory, 'video-source');
-  const mp3Path = path.join(directory, 'song.mp3');
-
-  const audio = media?.audios?.find(item => item?.url);
-  if (audio) {
-    await downloadFile(audio, audioPath);
-    await convertToMp3(audioPath, mp3Path);
-    return mp3Path;
-  }
-
-  const video = media?.videos?.find(item => item?.url && item.hasAudio === true);
-  if (video) {
-    await downloadFile(video, videoPath);
-    await convertToMp3(videoPath, mp3Path);
-    return mp3Path;
-  }
-
-  throw new Error('EasyDown returned no usable audio stream.');
-}
-
 export default {
-  name: 'play',
-  category: 'Downloader',
-  description: 'Search and send songs as MP3',
-  aliases: ['song', 'mp3', 'yta'],
-  usage: '.play <song name or YouTube link>',
+    name: 'play',
+    category: 'Downloader',
+    description: 'Search and send songs as MP3',
+    aliases: ['song', 'mp3', 'yta'],
+    usage: '.play <song name or YouTube link>',
 
-  async run(ctx) {
-    let directory;
+    async run(ctx) {
+        try {
+            const query = String(ctx.text || '').trim();
 
-    try {
-      const query = String(ctx.text || '').trim();
+            if (!query) return ctx.reply('🎵 Usage: *.play <song name>*');
 
-      if (!query) return ctx.reply('🎵 Usage: *.play <song name>*');
-      if (!EASYDOWN_API_KEY) return ctx.reply('❌ Add your EasyDown API token in Heroku Config Vars.');
+            await ctx.reply(`🎧 Searching for: ${query}`);
 
-      await ctx.reply(`🎧 Searching for: ${query}`);
+            let video;
 
-      let video;
+            // Check if link or name
+            if (/youtube\.com|youtu\.be/i.test(query)) {
+                video = { url: query, title: 'YouTube Audio' };
+            } else {
+                const results = await ytSearch(query);
+                if (!results.videos || results.videos.length === 0) {
+                    throw new Error('No matching song found.');
+                }
+                // Smart search apply karein
+                video = findBestMatch(results.videos, query);
+            }
 
-      if (/youtube\.com|youtu\.be/i.test(query)) {
-        video = { url: query, title: 'YouTube Audio' };
-      } else {
-        const results = await ytSearch(query);
-        
-        if (!results.videos || results.videos.length === 0) {
-            throw new Error('No matching song found.');
+            await ctx.reply(`⏳ Downloading: *${video.title}*\n_Please wait..._`);
+
+            let audioUrl = null;
+
+            // 🟢 API 1: Siputzx
+            try {
+                const res1 = await axios.get(`https://api.siputzx.my.id/api/d/ytmp3?url=${encodeURIComponent(video.url)}`, { timeout: 20000 });
+                if (res1.data?.status && res1.data?.data?.url) {
+                    audioUrl = res1.data.data.url;
+                }
+            } catch (e) { console.log('[Play] Siputzx API Failed'); }
+
+            // 🟢 API 2: Nexoracle (Fallback)
+            if (!audioUrl) {
+                try {
+                    const res2 = await axios.get(`https://api.nexoracle.com/downloader/ytmp3?apikey=free&url=${encodeURIComponent(video.url)}`, { timeout: 20000 });
+                    if (res2.data?.status && (res2.data?.result?.url || res2.data?.result?.dlink)) {
+                        audioUrl = res2.data.result.url || res2.data.result.dlink;
+                    }
+                } catch (e) { console.log('[Play] Nexoracle API Failed'); }
+            }
+
+            if (!audioUrl) {
+                throw new Error('Download servers are currently busy. Try another song.');
+            }
+
+            // 📥 Download Audio Buffer
+            const audioRes = await fetch(encodeURI(audioUrl.trim()), {
+                headers: { 'User-Agent': 'Mozilla/5.0' }
+            });
+
+            if (!audioRes.ok) throw new Error('Failed to download audio file.');
+
+            const buffer = Buffer.from(await audioRes.arrayBuffer());
+
+            if (!buffer || buffer.length === 0) throw new Error('Downloaded audio is empty.');
+
+            if (buffer.length > 16 * 1024 * 1024) {
+                throw new Error('Audio file is larger than 16MB. WhatsApp cannot send it.');
+            }
+
+            // 🎵 Send Audio
+            const cleanTitle = video.title.replace(/[\\/:*?"<>|]/g, '').slice(0, 100);
+
+            await ctx.sock.sendMessage(
+                ctx.jid,
+                {
+                    audio: buffer,
+                    mimetype: 'audio/mpeg',
+                    fileName: `${cleanTitle}.mp3`,
+                    ptt: false
+                },
+                { quoted: ctx.msg }
+            );
+
+        } catch (error) {
+            console.error('PLAY ERROR:', error.message);
+            await ctx.reply(`❌ Play failed: ${error.message}`);
         }
-
-        // 👇 Naya Smart Search Logic use karein
-        video = findBestMatch(results.videos, query);
-      }
-
-      await ctx.reply(`⏳ Downloading: *${video.title}*\n_Please wait..._`);
-
-      const response = await axios.post(
-        API_URL,
-        { url: video.url },
-        {
-          headers: {
-            Authorization: `Bearer ${EASYDOWN_API_KEY}`,
-            'Content-Type': 'application/json'
-          },
-          timeout: 90000
-        }
-      );
-
-      const body = response.data;
-      const media = body?.data?.media ?? body?.media ?? body?.data;
-
-      if (!media) throw new Error(body?.msg || 'EasyDown returned an unexpected response.');
-
-      directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hassan-play-'));
-      const mp3Path = await getAudio(media, directory);
-      const buffer = fs.readFileSync(mp3Path);
-
-      if (!buffer.length) throw new Error('MP3 conversion produced an empty file.');
-
-      await ctx.sock.sendMessage(
-        ctx.jid,
-        {
-          audio: buffer,
-          mimetype: 'audio/mpeg',
-          fileName: `${cleanName(media.title || video.title)}.mp3`,
-          ptt: false
-        },
-        { quoted: ctx.msg }
-      );
-
-    } catch (error) {
-      console.error('PLAY ERROR:', error.message);
-      await ctx.reply(`❌ Play failed: ${error.response?.data?.msg || error.message}`);
-    } finally {
-      if (directory && fs.existsSync(directory)) {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
     }
-  }
 };
