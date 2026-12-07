@@ -1,0 +1,10 @@
+{
+  "installCommand": "npm install --omit=dev --ignore-scripts",
+  "functions": {
+    "api/*.js": { "maxDuration": 300 }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/page?mode=pair" },
+    { "source": "/qr", "destination": "/api/page?mode=qr" }
+  ]
+}
