@@ -1,48 +1,49 @@
 export default {
-    name: 'antistatus',
-    category: 'Admin',
-    description: 'Automatically kick users who post group status',
-    
-    async execute() {}, 
-    
-    async onMessage(sock, m) {
-        try {
-            if (!m.isGroup) return;
+  name: 'antistatus',
 
-            // Check if the message is a group status
-            const isStatus = m.message?.groupStatusMessageV2 || 
-                             m.mtype === 'groupStatusMessageV2' || 
-                             m.type === 'groupStatusMessageV2';
+  async run(ctx) {
+    return ctx.reply('🛡️ AntiStatus is active. Normal members cannot use group-wide mentions. Admins are exempt.');
+  },
 
-            if (isStatus) {
-                
-                const sender = m.sender || m.key?.participant;
-                const botId = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+  async onMessage(sock, msg, content) {
+    try {
+      const jid = msg.key?.remoteJid;
+      const sender = msg.key?.participant;
 
-                if (sender === botId) return;
+      if (!jid?.endsWith('@g.us') || !sender || msg.key?.fromMe) return;
 
-                // Check if sender is admin
-                const groupMetadata = await sock.groupMetadata(m.chat);
-                const participant = groupMetadata.participants.find(p => p.id === sender);
-                
-                // Admin ko chhor dein
-                if (participant && participant.admin) return;
+      const metadata = await sock.groupMetadata(jid);
+      const participants = metadata.participants || [];
+      const member = participants.find(p => (p.id || p.jid) === sender);
 
-                // 🗑️ 1. Status Delete Karein
-                await sock.sendMessage(m.chat, { delete: m.key });
+      if (!member || member.admin) return;
 
-                // 🥾 2. User ko Kick Karein
-                await sock.groupParticipantsUpdate(m.chat, [sender], 'remove');
+      const text = String(content || '');
+      const context =
+        msg.message?.extendedTextMessage?.contextInfo ||
+        msg.message?.imageMessage?.contextInfo ||
+        msg.message?.videoMessage?.contextInfo ||
+        {};
 
-                // 🎭 3. Attitude Message Bhejein
-                await sock.sendMessage(m.chat, { 
-                    text: `🚫 *Status deleted!*\n\n@${sender.split('@')[0]} — *no free promotion here* 🤡\n*Pay the owner if you want to advertise* 💰\n\n— 👑 HaSSaN BrOvHi 👑`, 
-                    mentions: [sender] 
-                });
+      const mentions = context.mentionedJid || [];
+      const groupMentions = context.groupMentions || [];
 
-            }
-        } catch (err) {
-            console.error('AntiStatus Error:', err.message);
-        }
+      const isGroupMention =
+        /(^|\s)@(everyone|all)\b/i.test(text) ||
+        groupMentions.length > 0 ||
+        (participants.length >= 3 &&
+          mentions.length >= participants.length - 1);
+
+      if (!isGroupMention) return;
+
+      await sock.sendMessage(jid, { delete: msg.key });
+      await sock.sendMessage(jid, {
+        text: `⚠️ @${sender.split('@')[0]}, group-wide mentions are not allowed.`,
+        mentions: [sender]
+      });
+    } catch (err) {
+      console.error('[ANTISTATUS]', err);
     }
+  }
 };
+      
