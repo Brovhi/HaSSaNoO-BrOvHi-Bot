@@ -1,89 +1,221 @@
-import axios from 'axios';
+// ─────────────────────────────────────────────
+//  handler.js — message parser + plugin dispatcher
+// ─────────────────────────────────────────────
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import config from './config.js';
+import db from './lib/db.js';
+import { isBlocked } from './lib/blocklist.js';
+import { getGroupMetadata } from './lib/groupCache.js';
+import {
+  userOf, getContent, extractText, getContextInfo,
+  findParticipant, isAdminParticipant,
+} from './lib/utils.js';
 
-export default {
-    name: 'sunana-dm',
-    category: 'AI',
-    description: 'Sunana AI Auto-Reply for DMs (Urdu Voice)',
+const pluginDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plugins');
+const commands = new Map(); // name/alias -> plugin
+const pluginList = [];      // unique plugins (used by .menu and hooks)
 
-    async before(ctx) {
-        const { sock, msg, jid, body, isGroup, sender, prefix } = ctx;
+const ownerNumbers = new Set(
+  [config.ownerNumber].flat().map((n) => String(n).replace(/\D/g, '')),
+);
 
-        // 1. Sirf DMs check
-        if (isGroup) return false;
-
-        // 2. Khali message ya commands ignore karein
-        if (!body || body.startsWith(prefix)) return false;
-
-        // ❌ COOLDOWN HATA DIYA HAI TESTING KE LIYE ❌
-        // if (cooldowns.has(sender) && now - cooldowns.get(sender) < 3 * 60 * 1000) return false;
-
-        console.log(`\n============================`);
-        console.log(`[Sunana DM] Naya Message Mila!`);
-        console.log(`Sender: ${sender}`);
-        console.log(`Text: ${body}`);
-
-        try {
-            // 3. Time Check
-            const hour = new Date().getHours();
-            let timeStatus = '';
-            if (hour >= 5 && hour < 12) timeStatus = 'Morning (Hassan is sleeping)';
-            else if (hour >= 12 && hour < 17) timeStatus = 'Afternoon (Hassan is busy)';
-            else if (hour >= 17 && hour < 22) timeStatus = 'Evening (Hassan will be online soon)';
-            else timeStatus = 'Night (Hassan is sleeping)';
-
-            // 4. Gemini AI
-            const apiKey = process.env.GEMINI_API_KEY;
-            if (!apiKey) {
-                console.log('[Sunana DM] ERROR: GEMINI_API_KEY is missing!');
-                return false;
-            }
-
-            const prompt = `You are "Sunana", the AI assistant of Hassan. 
-Time: ${timeStatus}. 
-User message: "${body}"
-Reply in Urdu only. Keep it under 2 sentences. Welcome them politely.`;
-
-            console.log('[Sunana DM] Calling Gemini API...');
-            const res = await axios.post(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
-                {
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: { temperature: 0.7, maxOutputTokens: 100 }
-                }
-            );
-
-            const urduReply = res.data.candidates[0].content.parts[0].text.trim();
-            console.log(`[Sunana DM] AI Reply (Urdu): ${urduReply}`);
-
-            // 5. Text Reply Bhejein
-            await sock.sendMessage(jid, { text: `🤖 *Sunana AI:*\n\n${urduReply}` }, { quoted: msg });
-            console.log('[Sunana DM] Text Reply Sent!');
-
-            // 6. Voice Note Bhejein
-            try {
-                console.log('[Sunana DM] Generating Voice Note...');
-                const textForTts = urduReply.substring(0, 190); 
-                const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(textForTts)}&tl=ur&client=tw-ob`;
-                
-                const ttsRes = await axios.get(ttsUrl, {
-                    responseType: 'arraybuffer',
-                    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-                });
-
-                const audioBuffer = Buffer.from(ttsRes.data);
-                await sock.sendMessage(jid, { audio: audioBuffer, mimetype: 'audio/mp4', ptt: true }, { quoted: msg });
-                console.log('[Sunana DM] Voice Note Sent Successfully!');
-            } catch (ttsError) {
-                console.log(`[Sunana DM] Voice API Error: ${ttsError.message}`);
-            }
-
-            console.log(`============================\n`);
-            return true;
-
-        } catch (error) {
-            console.error(`[Sunana DM API Error]`, error.response?.data || error.message);
-            console.log(`============================\n`);
-            return false;
-        }
-    }
+// ── Bot mode (public/private) + sudo users ──
+const BOT_KEY = 'global:bot';
+const envSudo = (process.env.SUDO || '').split(/[,\s]+/).map((n) => n.replace(/\D/g, '')).filter(Boolean);
+const access = {
+  getMode: () => db.getGroup(BOT_KEY).mode ?? (String(process.env.MODE).toLowerCase() === 'private' ? 'private' : 'public'),
+  setMode: (m) => db.setGroup(BOT_KEY, { mode: m }),
+  getSudo: () => [...new Set([...envSudo, ...(db.getGroup(BOT_KEY).sudo || [])])],
+  isEnvSudo: (u) => envSudo.includes(u),
+  addSudo: (u) => db.setGroup(BOT_KEY, { sudo: [...new Set([...(db.getGroup(BOT_KEY).sudo || []), u])] }),
+  delSudo: (u) => db.setGroup(BOT_KEY, { sudo: (db.getGroup(BOT_KEY).sudo || []).filter((x) => x !== u) }),
 };
+
+// ── Plugin loader ────────────────────────────
+export async function loadPlugins() {
+  commands.clear();
+  pluginList.length = 0;
+  for (const file of fs.readdirSync(pluginDir).filter((f) => f.endsWith('.js'))) {
+    try {
+      const mod = await import(pathToFileURL(path.join(pluginDir, file)).href);
+      const p = mod.default;
+      if (!p?.name) { console.warn(`[plugins] skipped ${file}: missing "name"`); continue; }
+      pluginList.push(p);
+      if (typeof p.run === 'function') {
+        commands.set(p.name.toLowerCase(), p);
+        for (const a of p.aliases || []) commands.set(a.toLowerCase(), p);
+      }
+    } catch (e) {
+      console.error(`[plugins] failed to load ${file}:`, e?.message);
+    }
+  }
+  console.log(`[plugins] loaded ${pluginList.length} plugin(s)`);
+}
+
+// ── Cooldown (anti-spam) with periodic cleanup ─
+const cooldowns = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, t] of cooldowns) if (now - t > 60_000) cooldowns.delete(k);
+}, 60_000).unref();
+
+// ── Main message handler ─────────────────────
+export async function handleMessage(sock, msg) {
+  const key = msg.key;
+  if (!msg.message || !key?.remoteJid) return;
+
+  const jid = key.remoteJid;
+  const selfIds = [sock.user?.id, sock.user?.lid].filter(Boolean);
+  if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+
+  const ts = Number(msg.messageTimestamp) || 0;
+  if (ts && Date.now() / 1000 - ts > config.maxMessageAgeSec) return; // stale / replayed
+
+  const isGroup = jid.endsWith('@g.us');
+  const senderIds = (key.fromMe
+    ? selfIds
+    : isGroup
+      ? [key.participant, key.participantAlt, msg.participant]
+      : [jid, key.remoteJidAlt]
+  ).filter(Boolean);
+  if (!senderIds.length || isBlocked(senderIds)) return;
+
+  const content = getContent(msg.message);
+
+  // Passive hooks (e.g. view-once capture) see every incoming message
+  for (const p of pluginList) {
+    if (typeof p.onMessage !== 'function') continue;
+    Promise.resolve()
+      .then(() => p.onMessage(sock, msg, content))
+      .catch((e) => console.error(`[plugin:${p.name}] onMessage() error:`, e?.message));
+  }
+
+  const body = extractText(content).trim();
+  if (!body) return;
+
+  // From yourself accept only typed commands (to prevent bot replying to itself)
+  if (key.fromMe) {
+    if (!body.startsWith(config.prefix)) return;
+  }
+
+  const prefix = config.prefix;
+  const isCmd = body.startsWith(prefix);
+  
+  // ❌ PEHLE YAHAN SE RETURN HO RAHA THA, AB COMMENT KAR DIYA HAI
+  // if (!isGroup && !isCmd) return; // DMs: only commands matter
+
+  // ── Parse command ──
+  let command = '', text = '', args = [];
+  if (isCmd) {
+    const m = body.slice(prefix.length).trim().match(/^(\S+)\s*([\s\S]*)$/);
+    if (m) { command = m[1].toLowerCase(); text = m[2].trim(); args = text.split(/\s+/).filter(Boolean); }
+  }
+
+  // ── Group info / permissions ──
+  let groupMetadata = null, participants = [], senderParticipant = null;
+  let isAdmin = false, isBotAdmin = false;
+  const botIds = [sock.user?.id, sock.user?.lid].filter(Boolean);
+
+  if (isGroup) {
+    try {
+      groupMetadata = await getGroupMetadata(sock, jid);
+    } catch (e) {
+      console.error('[handler] groupMetadata failed:', e?.message);
+      return;
+    }
+    participants = groupMetadata.participants || [];
+    senderParticipant = findParticipant(participants, senderIds);
+    isAdmin = isAdminParticipant(senderParticipant);
+    isBotAdmin = isAdminParticipant(findParticipant(participants, botIds));
+  }
+
+  const ownerCandidates = [...senderIds, senderParticipant?.phoneNumber, senderParticipant?.jid];
+  const known = ownerCandidates.filter(Boolean).map(userOf);
+  const isRealOwner = !!key.fromMe || known.some((u) => ownerNumbers.has(u));
+  const sudoUsers = new Set(access.getSudo());
+  const isSudo = known.some((u) => sudoUsers.has(u));
+  const isOwner = isRealOwner || isSudo; 
+
+  const quotedInfo = getContextInfo(content);
+  const quoted = quotedInfo?.stanzaId
+    ? { id: quotedInfo.stanzaId, participant: quotedInfo.participant, message: quotedInfo.quotedMessage }
+    : null;
+
+  const ctx = {
+    sock, msg, jid, isGroup, body, prefix, command, args, text, quoted,
+    sender: senderParticipant?.id || senderIds[0],
+    senderParticipant, pushName: msg.pushName || '',
+    isAdmin, isBotAdmin, isOwner, isRealOwner, isSudo, access,
+    groupMetadata, participants,
+    botUsers: new Set(botIds.map(userOf)),
+    config, db,
+    plugins: pluginList,
+    reply: (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra }, { quoted: msg }),
+  };
+
+  // ── "before" hooks run on every message (Sunana AI lives here) ──
+  for (const p of pluginList) {
+    if (typeof p.before !== 'function') continue;
+    try {
+      if (await p.before(ctx)) return; // Agar plugin ne handle kar liya, toh yahin ruk jao
+    } catch (e) {
+      console.error(`[plugin:${p.name}] before() error:`, e?.message);
+    }
+  }
+
+  // ── Command dispatch ──
+  // Agar normal DM tha aur kisi 'before' hook ne handle nahi kiya, toh yahan safely return ho jayega
+  if (!isCmd || !command) return; 
+  
+  const plugin = commands.get(command);
+  if (!plugin) return;
+
+  if (!isOwner && access.getMode() === 'private') return;
+
+  if (!isOwner) {
+    const last = cooldowns.get(ctx.sender) || 0;
+    if (Date.now() - last < config.cooldownMs) return;
+    cooldowns.set(ctx.sender, Date.now());
+  }
+
+  if (plugin.owner && !isOwner) return ctx.reply('⛔ This command is for the bot owner only.');
+  if (plugin.group && !isGroup) return ctx.reply('👥 This command can only be used in groups.');
+  if (plugin.admin && !isAdmin && !isOwner) return ctx.reply('🛡️ Only group admins can use this command.');
+  if (plugin.botAdmin && !isBotAdmin) return ctx.reply('🤖 I need to be a group admin to do that.');
+
+  const emoji = config.reactEmoji ?? '⏳';
+  const reacts = !!emoji && plugin.react !== false;
+  const react = (text) => sock.sendMessage(jid, { react: { text, key: msg.key } }).catch(() => {});
+  if (reacts) {
+    ctx.autoReact = true; 
+    await react(emoji);
+  }
+
+  try {
+    await plugin.run(ctx);
+    if (reacts) await react(ctx.failed ? '❌' : '✅');
+  } catch (e) {
+    console.error(`[plugin:${plugin.name}] error:`, e);
+    if (reacts) await react('❌');
+    await ctx.reply('⚠️ Something went wrong while running that command.').catch(() => {});
+  }
+}
+
+// ── group-participants.update dispatcher (welcome / goodbye …) ──
+export async function handleParticipantsUpdate(sock, update) {
+  const participants = (update.participants || [])
+    .map((p) => (typeof p === 'string' ? p : p?.id))
+    .filter(Boolean);
+  const payload = { id: update.id, action: update.action, participants };
+
+  for (const p of pluginList) {
+    if (typeof p.participantsUpdate !== 'function') continue;
+    try {
+      await p.participantsUpdate(sock, payload);
+    } catch (e) {
+      console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
+    }
+  }
+}
