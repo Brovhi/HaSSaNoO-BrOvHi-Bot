@@ -22,8 +22,6 @@ const ownerNumbers = new Set(
 );
 
 // ── Bot mode (public/private) + sudo users ──
-// Saved in data/settings.json (resets when Heroku restarts). For permanent values set the
-// MODE and SUDO config vars (SUDO = comma-separated numbers, e.g. 923001112233,923004445566).
 const BOT_KEY = 'global:bot';
 const envSudo = (process.env.SUDO || '').split(/[,\s]+/).map((n) => n.replace(/\D/g, '')).filter(Boolean);
 const access = {
@@ -86,7 +84,7 @@ export async function handleMessage(sock, msg) {
 
   const content = getContent(msg.message);
 
-  // Passive hooks (e.g. view-once capture) see every incoming message; they never block the handler.
+  // Passive hooks (e.g. view-once capture) see every incoming message
   for (const p of pluginList) {
     if (typeof p.onMessage !== 'function') continue;
     Promise.resolve()
@@ -97,16 +95,16 @@ export async function handleMessage(sock, msg) {
   const body = extractText(content).trim();
   if (!body) return;
 
-  // The bot runs on your own account: from yourself accept only typed commands,
-  // and in private chats only from "Message yourself".
+  // From yourself accept only typed commands (to prevent bot replying to itself)
   if (key.fromMe) {
     if (!body.startsWith(config.prefix)) return;
-    if (!isGroup && !selfIds.some((id) => userOf(id) === userOf(jid))) return;
   }
 
   const prefix = config.prefix;
   const isCmd = body.startsWith(prefix);
-  if (!isGroup && !isCmd) return; // DMs: only commands matter
+  
+  // ❌ PEHLE YAHAN SE RETURN HO RAHA THA, AB COMMENT KAR DIYA HAI
+  // if (!isGroup && !isCmd) return; // DMs: only commands matter
 
   // ── Parse command ──
   let command = '', text = '', args = [];
@@ -138,7 +136,7 @@ export async function handleMessage(sock, msg) {
   const isRealOwner = !!key.fromMe || known.some((u) => ownerNumbers.has(u));
   const sudoUsers = new Set(access.getSudo());
   const isSudo = known.some((u) => sudoUsers.has(u));
-  const isOwner = isRealOwner || isSudo; // sudo users get owner-level access
+  const isOwner = isRealOwner || isSudo; 
 
   const quotedInfo = getContextInfo(content);
   const quoted = quotedInfo?.stanzaId
@@ -157,22 +155,23 @@ export async function handleMessage(sock, msg) {
     reply: (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra }, { quoted: msg }),
   };
 
-  // ── "before" hooks (e.g. antilink) run on every message ──
+  // ── "before" hooks run on every message (Sunana AI lives here) ──
   for (const p of pluginList) {
     if (typeof p.before !== 'function') continue;
     try {
-      if (await p.before(ctx)) return;
+      if (await p.before(ctx)) return; // Agar plugin ne handle kar liya, toh yahin ruk jao
     } catch (e) {
       console.error(`[plugin:${p.name}] before() error:`, e?.message);
     }
   }
 
   // ── Command dispatch ──
-  if (!isCmd || !command) return;
+  // Agar normal DM tha aur kisi 'before' hook ne handle nahi kiya, toh yahan safely return ho jayega
+  if (!isCmd || !command) return; 
+  
   const plugin = commands.get(command);
   if (!plugin) return;
 
-  // Private mode: only the owner and sudo users can run commands.
   if (!isOwner && access.getMode() === 'private') return;
 
   if (!isOwner) {
@@ -186,14 +185,11 @@ export async function handleMessage(sock, msg) {
   if (plugin.admin && !isAdmin && !isOwner) return ctx.reply('🛡️ Only group admins can use this command.');
   if (plugin.botAdmin && !isBotAdmin) return ctx.reply('🤖 I need to be a group admin to do that.');
 
-  // Reaction feedback: ⏳ as soon as the command is accepted, then ✅ (or ❌ on failure).
-  // Change the emoji with config.reactEmoji, turn off everywhere with reactEmoji: '',
-  // or turn off for one command with `react: false` in that plugin.
   const emoji = config.reactEmoji ?? '⏳';
   const reacts = !!emoji && plugin.react !== false;
   const react = (text) => sock.sendMessage(jid, { react: { text, key: msg.key } }).catch(() => {});
   if (reacts) {
-    ctx.autoReact = true; // tells helpers (like media.js) not to react a second time
+    ctx.autoReact = true; 
     await react(emoji);
   }
 
@@ -209,7 +205,6 @@ export async function handleMessage(sock, msg) {
 
 // ── group-participants.update dispatcher (welcome / goodbye …) ──
 export async function handleParticipantsUpdate(sock, update) {
-  // v7 may deliver participants as objects ({ id, phoneNumber, … }) or plain strings.
   const participants = (update.participants || [])
     .map((p) => (typeof p === 'string' ? p : p?.id))
     .filter(Boolean);
@@ -223,5 +218,4 @@ export async function handleParticipantsUpdate(sock, update) {
       console.error(`[plugin:${p.name}] participantsUpdate() error:`, e?.message);
     }
   }
-                                    }
-      
+  }
