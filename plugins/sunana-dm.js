@@ -1,11 +1,5 @@
 import axios from 'axios';
 
-// Yahan apna Owner number dalein (bina + ke)
-const OWNER_NUMBER = '923237195389'; 
-
-// Cooldown tracking
-const cooldowns = new Map();
-
 export default {
     name: 'sunana-dm',
     category: 'AI',
@@ -20,85 +14,74 @@ export default {
         // 2. Khali message ya commands ignore karein
         if (!body || body.startsWith(prefix)) return false;
 
-        // 3. Owner ke messages ignore karein
-        const senderNum = sender.split('@')[0];
-        if (senderNum === OWNER_NUMBER) {
-            return false;
-        }
-
-        // 4. Cooldown check
-        const now = Date.now();
-        if (cooldowns.has(sender) && now - cooldowns.get(sender) < 3 * 60 * 1000) {
-            console.log(`[Sunana DM] Cooldown active for ${senderNum}`);
-            return false;
-        }
-        cooldowns.set(sender, now);
-
-        console.log(`[Sunana DM] Received message from ${senderNum}: ${body}`);
+        console.log(`\n============================`);
+        console.log(`[Sunana DM] Naya Message Mila!`);
+        console.log(`Sender: ${sender}`);
+        console.log(`Text: ${body}`);
 
         try {
-            // 5. Time Check
+            // 3. Time Check
             const hour = new Date().getHours();
             let timeStatus = '';
-            if (hour >= 5 && hour < 12) timeStatus = 'Morning (Hassan so raha hai)';
-            else if (hour >= 12 && hour < 17) timeStatus = 'Afternoon (Hassan busy hai)';
-            else if (hour >= 17 && hour < 22) timeStatus = 'Evening (Hassan online aayega jald)';
-            else timeStatus = 'Night (Hassan so raha hai)';
+            if (hour >= 5 && hour < 12) timeStatus = 'Morning (Hassan is sleeping)';
+            else if (hour >= 12 && hour < 17) timeStatus = 'Afternoon (Hassan is busy)';
+            else if (hour >= 17 && hour < 22) timeStatus = 'Evening (Hassan will be online soon)';
+            else timeStatus = 'Night (Hassan is sleeping)';
 
-            // 6. Gemini AI
+            // 4. Gemini AI
             const apiKey = process.env.GEMINI_API_KEY;
             if (!apiKey) {
                 console.log('[Sunana DM] ERROR: GEMINI_API_KEY is missing!');
                 return false;
             }
 
-            const prompt = `You are "Sunana", the personal AI assistant of Hassan Brovhi. 
-The current time is: ${timeStatus}. 
-A user sent you this message: "${body}"
-
-Rules for your reply:
-1. Reply STRICTLY in Urdu language (Urdu script, not Roman).
-2. Keep the reply very short (maximum 1 or 2 sentences).
-3. Welcome the user politely.
-4. Based on the current time, inform them that Hassan is sleeping, busy, or will reply soon.
-5. Do NOT use any English words. ONLY URDU.`;
+            const prompt = `You are "Sunana", the AI assistant of Hassan. 
+Time: ${timeStatus}. 
+User message: "${body}"
+Reply in Urdu only. Keep it under 2 sentences. Welcome them politely.`;
 
             console.log('[Sunana DM] Calling Gemini API...');
+            
+            // 👇 YAHAN MODEL CHANGE KAR DIYA HAI (gemini-2.5-flash) 👇
             const res = await axios.post(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
                 {
                     contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: { temperature: 0.7, maxOutputTokens: 150 }
+                    generationConfig: { temperature: 0.7, maxOutputTokens: 100 }
                 }
             );
 
             const urduReply = res.data.candidates[0].content.parts[0].text.trim();
-            console.log(`[Sunana DM] AI Reply: ${urduReply}`);
+            console.log(`[Sunana DM] AI Reply (Urdu): ${urduReply}`);
 
-            // 7. Google TTS (Urdu Voice)
-            console.log('[Sunana DM] Generating Voice Note...');
-            const textForTts = urduReply.substring(0, 190); // Limit for Google TTS
-            const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(textForTts)}&tl=ur&client=tw-ob`;
-            
-            const ttsRes = await axios.get(ttsUrl, {
-                responseType: 'arraybuffer',
-                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-            });
+            // 5. Text Reply Bhejein
+            await sock.sendMessage(jid, { text: `🤖 *Sunana AI:*\n\n${urduReply}` }, { quoted: msg });
+            console.log('[Sunana DM] Text Reply Sent!');
 
-            const audioBuffer = Buffer.from(ttsRes.data);
+            // 6. Voice Note Bhejein
+            try {
+                console.log('[Sunana DM] Generating Voice Note...');
+                const textForTts = urduReply.substring(0, 190); 
+                const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(textForTts)}&tl=ur&client=tw-ob`;
+                
+                const ttsRes = await axios.get(ttsUrl, {
+                    responseType: 'arraybuffer',
+                    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+                });
 
-            // 8. Send Voice Note
-            await sock.sendMessage(jid, {
-                audio: audioBuffer,
-                mimetype: 'audio/mp4',
-                ptt: true 
-            }, { quoted: msg });
+                const audioBuffer = Buffer.from(ttsRes.data);
+                await sock.sendMessage(jid, { audio: audioBuffer, mimetype: 'audio/mp4', ptt: true }, { quoted: msg });
+                console.log('[Sunana DM] Voice Note Sent Successfully!');
+            } catch (ttsError) {
+                console.log(`[Sunana DM] Voice API Error: ${ttsError.message}`);
+            }
 
-            console.log('[Sunana DM] Voice Note sent successfully!');
+            console.log(`============================\n`);
             return true;
 
         } catch (error) {
-            console.error('[Sunana DM Error]', error.response?.data || error.message);
+            console.error(`[Sunana DM API Error]`, error.response?.data || error.message);
+            console.log(`============================\n`);
             return false;
         }
     }
